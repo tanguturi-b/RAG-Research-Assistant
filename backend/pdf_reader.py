@@ -1,13 +1,16 @@
 
 from pypdf import PdfReader
 
+
 def extract_text(pdf_path):
     reader = PdfReader(pdf_path)
+    pages_text = []
 
-    full_text = ""
-
-    for page in reader.pages:
+    for page_number, page in enumerate(reader.pages, start=1):
         page_text = page.extract_text() or ""
-        full_text += page_text + "\n"
+        pages_text.append({
+            "page_number": page_number,
+            "text": page_text,
+        })
 
-    return full_text
+    return pages_text
