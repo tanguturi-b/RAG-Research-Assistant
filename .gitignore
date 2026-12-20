@@ -1,0 +1,17 @@
+# Python environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Secrets
+.env
+
+# Uploaded documents
+uploaded.pdf
+data/
+
+# Editor and OS files
+.vscode/
+.DS_Store
