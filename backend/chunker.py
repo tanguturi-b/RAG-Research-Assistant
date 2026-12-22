@@ -1,47 +1,128 @@
 
+import re
+
+
+def split_long_paragraph(paragraph, chunk_size):
+    """Split an oversized paragraph at word boundaries."""
+
+    words = paragraph.split()
+    parts = []
+    current = []
+
+    for word in words:
+        candidate = " ".join(current + [word])
+
+        if len(candidate) > chunk_size and current:
+            parts.append(" ".join(current))
+            current = [word]
+        else:
+            current.append(word)
+
+    if current:
+        parts.append(" ".join(current))
+
+    return parts
+
+
 def chunk_pages(pages, document_name, chunk_size=1000, overlap=150):
+    """Create paragraph-aware chunks while preserving page metadata."""
+
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than zero.")
+
+    if overlap < 0 or overlap >= chunk_size:
+        raise ValueError("overlap must be between 0 and chunk_size.")
+
     chunks = []
     chunk_index = 0
 
     for page in pages:
-        text = page["text"]
+        text = page["text"].strip()
         page_number = page["page_number"]
 
-        start = 0
+        if not text:
+            continue
 
-        while start < len(text):
-            end = min(start + chunk_size, len(text))
+        # Separate text into paragraphs.
+        paragraphs = re.split(r"\n\s*\n", text)
 
-            # Try to avoid cutting a word in half
-            if end < len(text):
-                boundary = text.rfind(" ", start, end)
+        # Split paragraphs that exceed the chunk size.
+        units = []
 
-                if boundary > start:
-                    end = boundary
+        for paragraph in paragraphs:
+            paragraph = paragraph.strip()
 
-            chunk_text = text[start:end].strip()
+            if not paragraph:
+                continue
 
-            if chunk_text:
+            if len(paragraph) > chunk_size:
+                units.extend(
+                    split_long_paragraph(paragraph, chunk_size)
+                )
+            else:
+                units.append(paragraph)
+
+        current_text = ""
+
+        for unit in units:
+            candidate = (
+                f"{current_text}\n\n{unit}"
+                if current_text else unit
+            )
+
+            if len(candidate) <= chunk_size:
+                current_text = candidate
+                continue
+
+            if current_text:
                 chunks.append({
                     "document_name": document_name,
                     "page_number": page_number,
                     "chunk_index": chunk_index,
-                    "text": chunk_text
+                    "text": current_text
                 })
 
                 chunk_index += 1
 
-            if end >= len(text):
-                break
+                # Preserve a small amount of context.
+                overlap_text = current_text[-overlap:] if overlap else ""
 
-            next_start = end - overlap
+                if overlap_text:
+                    first_space = overlap_text.find(" ")
 
-# Move forward to the next word boundary
-            next_space = text.find(" ", next_start)
+                    if first_space != -1:
+                        overlap_text = overlap_text[first_space + 1:]
 
-            if next_space != -1:
-                 start = next_space + 1
+                # Make sure overlap never causes the chunk to exceed its limit.
+                available_space = chunk_size - len(unit) - 2
+
+                if available_space > 0 and overlap_text:
+                    overlap_text = overlap_text[-available_space:].strip()
+
+                    # Avoid starting overlap in the middle of a word.
+                    first_space = overlap_text.find(" ")
+
+                    if first_space != -1:
+                        overlap_text = overlap_text[first_space + 1:]
+                else:
+                    overlap_text = ""
+
+                current_text = (
+                    f"{overlap_text}\n\n{unit}"
+                    if overlap_text else unit
+                )
+
             else:
-                start = next_start
+                current_text = unit
+
+        if current_text:
+            chunks.append({
+                "document_name": document_name,
+                "page_number": page_number,
+                "chunk_index": chunk_index,
+                "text": current_text
+            })
+
+            chunk_index += 1
 
     return chunks
