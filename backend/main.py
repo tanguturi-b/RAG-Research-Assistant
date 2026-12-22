@@ -10,6 +10,7 @@ from backend.pdf_reader import extract_text
 from backend.chunker import chunk_pages
 from backend.embeddings import generate_embeddings
 from backend.vector_store import VectorStore
+from backend.retrieval_service import RetrievalService
 
 from backend.database import initialize_database
 from backend.document_manager import (
@@ -30,6 +31,10 @@ app = FastAPI(lifespan=lifespan)
 
 # Shared in-memory vector store
 vector_store = VectorStore()
+retrieval_service = RetrievalService(
+    vector_store,
+    generate_embeddings
+)
 
 
 class SearchRequest(BaseModel):
@@ -122,6 +127,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         # 4. Store embeddings in FAISS
         vector_store.add_chunks(chunks, embeddings)
+        retrieval_service.refresh()
 
         # 5. Update document status
         update_document_status(
@@ -192,6 +198,7 @@ def get_document_details(document_id: str):
     return public_document(document)
 
 
+
 @app.post("/search")
 def search_documents(request: SearchRequest):
 
@@ -207,16 +214,26 @@ def search_documents(request: SearchRequest):
             detail="Upload a PDF before searching."
         )
 
-    query_embedding = generate_embeddings(
-        [request.question]
-    )[0]
+    try:
+        results = retrieval_service.search(
+            request.question,
+            top_k=request.top_k
+        )
 
-    results = vector_store.search(
-        query_embedding,
-        top_k=request.top_k
-    )
+        return {
+            "question": request.question,
+            "retrieval_method": "hybrid",
+            "results": results
+        }
 
-    return {
-        "question": request.question,
-        "results": results
-    }
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Search failed: {str(error)}"
+        )
