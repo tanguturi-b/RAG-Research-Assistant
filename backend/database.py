@@ -17,6 +17,7 @@ def get_connection(db_path=DATABASE_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(db_path)
+    connection.execute("PRAGMA foreign_keys = ON")
     connection.row_factory = sqlite3.Row
 
     try:
@@ -27,7 +28,7 @@ def get_connection(db_path=DATABASE_PATH):
 
 
 def initialize_database(db_path=DATABASE_PATH):
-    """Create the documents table if it does not exist."""
+    """Create the documents and chunks tables if they do not exist."""
 
     with get_connection(db_path) as connection:
         connection.execute("""
@@ -41,4 +42,26 @@ def initialize_database(db_path=DATABASE_PATH):
                 uploaded_at TEXT NOT NULL,
                 error_message TEXT
             )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS chunks (
+                chunk_id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                document_name TEXT NOT NULL,
+                page_number INTEGER NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                FOREIGN KEY (document_id)
+                    REFERENCES documents(document_id)
+                    ON DELETE CASCADE,
+                UNIQUE (document_id, page_number, chunk_index)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_chunks_document_id
+            ON chunks(document_id)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_chunks_document_page_chunk
+            ON chunks(document_id, page_number, chunk_index)
         """)

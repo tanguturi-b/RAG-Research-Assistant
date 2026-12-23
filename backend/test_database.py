@@ -26,3 +26,18 @@ def test_documents_table_exists():
 
     assert result is not None
     assert result["name"] == "documents"
+
+
+def test_chunks_table_exists():
+    initialize_database()
+
+    with get_connection() as connection:
+        result = connection.execute("""
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+            AND name = 'chunks'
+        """).fetchone()
+
+    assert result is not None
+    assert result["name"] == "chunks"

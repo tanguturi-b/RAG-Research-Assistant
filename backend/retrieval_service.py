@@ -8,7 +8,7 @@ from backend.hybrid_search import HybridSearch
 
 
 class SemanticRetriever:
-    """Adapt text questions to the existing FAISS interface."""
+    """Adapt text questions to the vector-store interface."""
 
     def __init__(self, vector_store, embedding_function):
         self.vector_store = vector_store
