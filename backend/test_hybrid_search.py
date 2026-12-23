@@ -141,3 +141,14 @@ def test_invalid_candidate_k():
 
     with pytest.raises(ValueError):
         hybrid.search("DFA", candidate_k=0)
+
+
+def test_get_fused_candidates_returns_full_pool_before_top_k():
+    semantic = FakeRetriever([make_result(1), make_result(2), make_result(3)])
+    keyword = FakeRetriever([make_result(3), make_result(4)])
+    hybrid = HybridSearch(semantic, keyword)
+
+    candidates = hybrid.get_fused_candidates("automata", candidate_k=3)
+
+    assert len(candidates) == 4
+    assert all("retriever_ranks" in candidate for candidate in candidates)

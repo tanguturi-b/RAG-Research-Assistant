@@ -15,6 +15,7 @@ ROMAN_TO_NUMBER = {
     "V": 5,
 }
 
+
 SECTION_TYPES = {
     "abstract": "abstract",
     "introduction": "introduction",
@@ -31,7 +32,12 @@ SECTION_TYPES = {
     "conclusion": "conclusion",
     "future work": "future_work",
     "references": "references",
+    "reference": "references",
     "bibliography": "references",
+    "textbooks": "textbooks",
+    "text books": "textbooks",
+    "reference books": "textbooks",
+    "recommended books": "textbooks",
     "acknowledgements": "acknowledgements",
     "acknowledgments": "acknowledgements",
 }
@@ -43,6 +49,7 @@ def normalize_heading(line):
     line = line.strip()
     line = re.sub(r"^[\d.]+\s*", "", line)
     line = re.sub(r"^[IVX]+\.\s*", "", line, flags=re.IGNORECASE)
+
     return re.sub(r"\s+", " ", line).strip(" .:-").casefold()
 
 
@@ -89,11 +96,21 @@ def detect_heading(line):
         title = numbered.group(1).strip()
         normalized = normalize_heading(title)
 
-        return {
-            "title": line,
-            "type": SECTION_TYPES.get(normalized, "other"),
-            "unit": None,
-        }
+        # Avoid interpreting numbered bibliography entries
+        # or long descriptive lines as section headings.
+        is_heading = (
+            len(line) <= 80
+            and len(title.split()) <= 8
+            and "," not in title
+            and not title.endswith((".", ";", ":"))
+        )
+
+        if is_heading:
+            return {
+                "title": line,
+                "type": SECTION_TYPES.get(normalized, "other"),
+                "unit": None,
+            }
 
     # Unnumbered uppercase headings, e.g. "PROBLEM STATEMENT"
     if (
@@ -133,8 +150,12 @@ def split_long_paragraph(paragraph, chunk_size):
     return parts
 
 
-def split_into_sections(text, current_section=None, current_type="general",
-                        current_unit=None):
+def split_into_sections(
+    text,
+    current_section=None,
+    current_type="general",
+    current_unit=None
+):
     """Split page text using recognized heading lines."""
 
     sections = []
@@ -165,12 +186,15 @@ def split_into_sections(text, current_section=None, current_type="general",
             section_title = heading["title"]
             section_type = heading["type"]
 
+            # Preserve unit number only for actual unit headings.
+            # Every other heading resets the previous unit.
             if heading["type"] == "unit":
                 unit = heading["unit"]
-            elif heading["type"] == "references":
+            else:
                 unit = None
 
             content = [line]
+
         else:
             content.append(line)
 

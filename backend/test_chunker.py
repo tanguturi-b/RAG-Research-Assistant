@@ -162,3 +162,50 @@ def test_chunk_indices_are_sequential():
     assert [chunk["chunk_index"] for chunk in chunks] == list(
         range(len(chunks))
     )
+
+def test_textbooks_heading_resets_unit():
+    pages = [{
+        "page_number": 1,
+        "text": (
+            "UNIT - V\n\nFinal unit content.\n\n"
+            "TEXTBOOKS\n\nRecommended book details."
+        )
+    }]
+
+    chunks = chunk_pages(pages, "syllabus.pdf")
+
+    textbook_chunks = [
+        chunk for chunk in chunks
+        if chunk["section_type"] == "textbooks"
+    ]
+
+    assert textbook_chunks
+    assert all(chunk["unit"] is None for chunk in textbook_chunks)
+
+
+def test_reference_books_heading_is_detected():
+    pages = [{
+        "page_number": 1,
+        "text": "REFERENCE BOOKS\n\nAdditional reading material."
+    }]
+
+    chunks = chunk_pages(pages, "syllabus.pdf")
+
+    assert chunks[0]["section_type"] == "textbooks"
+
+
+def test_numbered_bibliography_entry_is_not_a_heading():
+    pages = [{
+        "page_number": 1,
+        "text": (
+            "REFERENCES\n\n"
+            "1. Introduction to Automata Theory, Languages, "
+            "and Computation, John E. Hopcroft."
+        )
+    }]
+
+    chunks = chunk_pages(pages, "research.pdf")
+
+    assert len(chunks) == 1
+    assert chunks[0]["section_type"] == "references"
+

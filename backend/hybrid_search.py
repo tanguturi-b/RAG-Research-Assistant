@@ -27,17 +27,8 @@ class HybridSearch:
             chunk.get("text", "")
         )
 
-    def search(self, query, top_k=5, candidate_k=None):
-        """Retrieve from both engines and fuse their rankings."""
-
-        if top_k <= 0:
-            raise ValueError("top_k must be greater than zero.")
-
-        if candidate_k is None:
-            candidate_k = top_k
-
-        if candidate_k <= 0:
-            raise ValueError("candidate_k must be greater than zero.")
+    def get_fused_candidates(self, query, candidate_k):
+        """Retrieve and fuse the full candidate pool."""
 
         semantic_results = self.semantic_retriever.search(
             query,
@@ -87,10 +78,23 @@ class HybridSearch:
                     retriever_name
                 ] = rank
 
-        ranked_results = sorted(
+        return sorted(
             fused.values(),
             key=lambda item: item["score"],
             reverse=True
         )
 
+    def search(self, query, top_k=5, candidate_k=None):
+        """Retrieve from both engines and fuse their rankings."""
+
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        if candidate_k is None:
+            candidate_k = top_k
+
+        if candidate_k <= 0:
+            raise ValueError("candidate_k must be greater than zero.")
+
+        ranked_results = self.get_fused_candidates(query, candidate_k)
         return ranked_results[:top_k]

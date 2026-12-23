@@ -1,5 +1,3 @@
-
-import faiss
 import numpy as np
 
 
@@ -7,18 +5,12 @@ class VectorStore:
 
     def __init__(self, dimension=384):
         self.dimension = dimension
-
-        # Create a FAISS index using cosine similarity
-        self.index = faiss.IndexFlatIP(dimension)
-
-        # Keep the original chunk information
         self.chunks = []
+        self.embeddings = np.empty((0, dimension), dtype=np.float32)
 
     def add_chunks(self, chunks, embeddings):
 
-        embeddings = np.asarray(
-            embeddings, dtype=np.float32
-        )
+        embeddings = np.asarray(embeddings, dtype=np.float32)
 
         if embeddings.ndim != 2 or embeddings.shape[1] != self.dimension:
             raise ValueError("Embedding dimensions are incorrect.")
@@ -26,15 +18,22 @@ class VectorStore:
         if len(chunks) != len(embeddings):
             raise ValueError("Chunk and embedding counts must match.")
 
-        # Add vectors to FAISS
-        self.index.add(embeddings)
+        if len(embeddings) == 0:
+            return
 
-        # Preserve chunk metadata
+        self.embeddings = (
+            embeddings.copy()
+            if len(self.embeddings) == 0
+            else np.vstack((self.embeddings, embeddings))
+        )
         self.chunks.extend(chunks)
 
     def search(self, query_embedding, top_k=5):
 
-        if self.index.ntotal == 0:
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        if len(self.chunks) == 0:
             return []
 
         query_embedding = np.asarray(
@@ -44,18 +43,15 @@ class VectorStore:
         if query_embedding.shape[1] != self.dimension:
             raise ValueError("Query embedding dimension is incorrect.")
 
-        scores, indices = self.index.search(
-            query_embedding,
-            min(top_k, self.index.ntotal)
-        )
+        scores = (self.embeddings @ query_embedding[0]).astype(np.float32)
+        indices = np.arange(len(self.chunks))
+        ranked_indices = np.lexsort((indices, -scores))[: min(top_k, len(self.chunks))]
 
         results = []
-
-        for score, index in zip(scores[0], indices[0]):
-
+        for index in ranked_indices:
             results.append({
-                "score": float(score),
-                "chunk": self.chunks[index]
+                "score": float(scores[index]),
+                "chunk": self.chunks[int(index)]
             })
 
         return results
