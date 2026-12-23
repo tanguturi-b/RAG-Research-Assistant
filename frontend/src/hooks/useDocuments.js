@@ -1,0 +1,175 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  deleteDocument,
+  fetchDocuments,
+  fetchStartupStatus,
+  uploadPdf,
+} from '../api/documents.js'
+
+export function useDocuments() {
+  const [documents, setDocuments] = useState([])
+  const [totalDocuments, setTotalDocuments] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
+
+  const [startupStatus, setStartupStatus] = useState(null)
+  const [startupError, setStartupError] = useState(null)
+
+  const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
+  const [uploadPhase, setUploadPhase] = useState('idle')
+  const [uploadError, setUploadError] = useState(null)
+  const [uploadSuccess, setUploadSuccess] = useState(null)
+
+  const [deletingId, setDeletingId] = useState(null)
+  const [deleteError, setDeleteError] = useState(null)
+
+  const refreshDocuments = useCallback(async ({ signal, silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true)
+      setLoadError(null)
+    }
+
+    try {
+      const result = await fetchDocuments({ signal })
+      setDocuments(result.documents)
+      setTotalDocuments(result.totalDocuments)
+      setLoadError(null)
+      return true
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        return false
+      }
+      if (!silent) {
+        setLoadError(error.message || 'Failed to load documents.')
+      }
+      return false
+    } finally {
+      if (!silent && !signal?.aborted) {
+        setLoading(false)
+      }
+    }
+  }, [])
+
+  const loadStartupStatus = useCallback(async ({ signal } = {}) => {
+    try {
+      const status = await fetchStartupStatus({ signal })
+      setStartupStatus(status)
+      setStartupError(null)
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        return
+      }
+      setStartupStatus(null)
+      setStartupError(error.message || 'Startup status unavailable.')
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    refreshDocuments({ signal: controller.signal })
+    loadStartupStatus({ signal: controller.signal })
+    return () => controller.abort()
+  }, [refreshDocuments, loadStartupStatus])
+
+  const clearUploadFeedback = useCallback(() => {
+    setUploadError(null)
+    setUploadSuccess(null)
+  }, [])
+
+  const clearDeleteError = useCallback(() => {
+    setDeleteError(null)
+  }, [])
+
+  const handleUpload = useCallback(
+    async (file) => {
+      if (!file || uploading) return
+
+      setUploadError(null)
+      setUploadSuccess(null)
+
+      if (!file.name || !file.name.toLowerCase().endsWith('.pdf')) {
+        setUploadError('Please select a PDF file (.pdf).')
+        return
+      }
+
+      if (file.size === 0) {
+        setUploadError('The selected PDF file is empty.')
+        return
+      }
+
+      setUploading(true)
+      setUploadProgress(0)
+      setUploadPhase('uploading')
+
+      try {
+        const result = await uploadPdf(file, {
+          onProgress: ({ phase, percent }) => {
+            setUploadPhase(phase)
+            setUploadProgress(percent)
+          },
+        })
+
+        setUploadSuccess(
+          `Uploaded "${result.filename}" (${result.total_pages} pages, ${result.total_chunks} chunks indexed).`,
+        )
+        await refreshDocuments({ silent: true })
+        setLoadError(null)
+      } catch (error) {
+        setUploadError(error.message || 'PDF upload failed.')
+        // Backend registers failed PDFs in SQLite; refresh when server responded.
+        if (error?.status >= 400) {
+          await refreshDocuments({ silent: true })
+        }
+      } finally {
+        setUploading(false)
+        setUploadProgress(0)
+        setUploadPhase('idle')
+      }
+    },
+    [uploading, refreshDocuments],
+  )
+
+  const handleDelete = useCallback(
+    async (documentId) => {
+      if (!documentId || deletingId) return false
+
+      setDeleteError(null)
+      setDeletingId(documentId)
+
+      try {
+        await deleteDocument(documentId)
+        await refreshDocuments({ silent: true })
+        setLoadError(null)
+        return true
+      } catch (error) {
+        setDeleteError(error.message || 'Failed to delete document.')
+        return false
+      } finally {
+        setDeletingId(null)
+      }
+    },
+    [deletingId, refreshDocuments],
+  )
+
+  return {
+    documents,
+    totalDocuments,
+    loading,
+    loadError,
+    refreshDocuments,
+    startupStatus,
+    startupError,
+    uploading,
+    uploadProgress,
+    uploadPhase,
+    uploadError,
+    uploadSuccess,
+    handleUpload,
+    clearUploadFeedback,
+    deletingId,
+    deleteError,
+    handleDelete,
+    clearDeleteError,
+  }
+}
