@@ -1,52 +1,58 @@
 
+import threading
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
+from backend.config import EMBEDDING_MODEL_DIR
 
 
 # Load the tokenizer
 tokenizer = Tokenizer.from_file(
-    "models/all-MiniLM-L6-v2/tokenizer.json"
+    str(EMBEDDING_MODEL_DIR / "tokenizer.json")
 )
 
 # Load the ONNX model
 session = ort.InferenceSession(
-    "models/all-MiniLM-L6-v2/model.onnx",
+    str(EMBEDDING_MODEL_DIR / "model.onnx"),
     providers=["CPUExecutionProvider"]
 )
+
+# Leaf lock serializing shared tokenizer and ONNX session inference process-wide.
+_inference_lock = threading.RLock()
 
 
 
 def generate_embeddings(sentences):
 
-    # Convert all sentences into tokens
-    encodings = tokenizer.encode_batch(sentences)
+    with _inference_lock:
+        # Convert all sentences into tokens
+        encodings = tokenizer.encode_batch(sentences)
 
-    # Prepare model inputs
-    input_ids = np.array(
-        [encoding.ids for encoding in encodings],
-        dtype=np.int64
-    )
+        # Prepare model inputs
+        input_ids = np.array(
+            [encoding.ids for encoding in encodings],
+            dtype=np.int64
+        )
 
-    attention_mask = np.array(
-        [encoding.attention_mask for encoding in encodings],
-        dtype=np.int64
-    )
+        attention_mask = np.array(
+            [encoding.attention_mask for encoding in encodings],
+            dtype=np.int64
+        )
 
-    token_type_ids = np.array(
-        [encoding.type_ids for encoding in encodings],
-        dtype=np.int64
-    )
+        token_type_ids = np.array(
+            [encoding.type_ids for encoding in encodings],
+            dtype=np.int64
+        )
 
-    # Run the ONNX model
-    outputs = session.run(
-        ["last_hidden_state"],
-        {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-            "token_type_ids": token_type_ids
-        }
-    )
+        # Run the ONNX model
+        outputs = session.run(
+            ["last_hidden_state"],
+            {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+                "token_type_ids": token_type_ids
+            }
+        )
 
     token_embeddings = outputs[0]
 

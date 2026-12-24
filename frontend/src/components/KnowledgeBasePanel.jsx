@@ -30,6 +30,7 @@ function KnowledgeBasePanel({
   deleteError,
   onDelete,
   onClearDeleteError,
+  onPreviewDocument,
   hiddenOnMobile,
 }) {
   const fileInputRef = useRef(null)
@@ -257,6 +258,7 @@ function KnowledgeBasePanel({
               onClearDeleteError()
               setPendingDelete(doc)
             }}
+            onPreviewDocument={onPreviewDocument}
           />
         )}
       </div>

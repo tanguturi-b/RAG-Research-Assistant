@@ -165,3 +165,32 @@ export function UserIcon({ size = 14 }) {
     </svg>
   )
 }
+
+export function FlaskIcon({ size = 17 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path
+        d="M8 3.2h4M8.5 3.2v4.6L4.2 15a1.5 1.5 0 001.3 2.2h9a1.5 1.5 0 001.3-2.2l-4.3-7.2V3.2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M6.4 12.6h7.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function RefreshIcon({ size = 14 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path
+        d="M16.2 10a6.2 6.2 0 11-1.8-4.4M16.2 3.8v3.1h-3.1"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

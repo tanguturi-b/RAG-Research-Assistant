@@ -2,11 +2,10 @@
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-
+from backend.config import DATABASE_PATH as CONFIG_DATABASE_PATH
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-DATABASE_PATH = BASE_DIR / "data" / "research.db"
+DATABASE_PATH = CONFIG_DATABASE_PATH
 
 
 @contextmanager

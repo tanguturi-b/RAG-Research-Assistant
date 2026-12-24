@@ -123,6 +123,27 @@ button:disabled {
   background-color: var(--surface-center);
 }
 
+.workspace-shell.is-lab-view,
+.workspace-shell.is-home-view,
+.workspace-shell.is-settings-view,
+.workspace-shell.is-assistant-view {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+.workspace-shell.is-lab-view .kb-panel,
+.workspace-shell.is-lab-view .assistant-panel,
+.workspace-shell.is-home-view .kb-panel,
+.workspace-shell.is-home-view .assistant-panel,
+.workspace-shell.is-settings-view .kb-panel,
+.workspace-shell.is-settings-view .assistant-panel,
+.workspace-shell.is-assistant-view .kb-panel {
+  display: none;
+}
+
+.workspace-shell.is-assistant-view .assistant-panel {
+  display: flex;
+}
+
 /* Mobile header & backdrop (hidden on desktop) */
 .mobile-topbar {
   display: none;
@@ -254,6 +275,12 @@ button:disabled {
 
   .panel-hidden-mobile {
     display: none !important;
+  }
+
+  .lab-panel {
+    flex: 1 1 0%;
+    height: auto;
+    min-height: 0;
   }
 }
 

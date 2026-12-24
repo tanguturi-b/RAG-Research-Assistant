@@ -275,7 +275,8 @@ def test_upload_persists_chunks_embeddings_and_completes(
     retrieval_service.refresh = lambda: None
 
     statuses = []
-    monkeypatch.chdir(tmp_path)
+    upload_root = tmp_path / "uploads"
+    monkeypatch.setattr(main_module, "UPLOAD_ROOT", upload_root)
     monkeypatch.setattr(
         main_module,
         "register_document",
@@ -351,6 +352,10 @@ def test_upload_persists_chunks_embeddings_and_completes(
         )
 
     assert response.status_code == 200
+    document_id = response.json()["document_id"]
+    saved_pdf = upload_root / f"{document_id}.pdf"
+    assert saved_pdf.is_file()
+    assert saved_pdf.read_bytes() == b"%PDF-test"
     assert persistent_saves
     assert persistent_saves[0][1] == (1, 384)
     assert persistent_saves[0][2] == ["stable-chunk-id"]
@@ -368,7 +373,8 @@ def test_upload_persistence_failure_does_not_complete(
     retrieval_service.refresh = lambda: None
 
     statuses = []
-    monkeypatch.chdir(tmp_path)
+    upload_root = tmp_path / "uploads"
+    monkeypatch.setattr(main_module, "UPLOAD_ROOT", upload_root)
     monkeypatch.setattr(
         main_module,
         "register_document",
@@ -450,6 +456,8 @@ def test_upload_persistence_failure_does_not_complete(
     assert response.status_code == 500
     assert statuses[-1]["status"] == "failed"
     assert all(status.get("status") != "completed" for status in statuses)
+    assert upload_root.is_dir()
+    assert list(upload_root.iterdir()) == []
 
 
 @pytest.mark.parametrize("value", [True, False])
@@ -590,7 +598,7 @@ def test_delete_document_success(monkeypatch, tmp_path):
         "document_id": "doc-001",
         "status": "deleted",
     }
-    assert deleted == [("embeddings", "doc-001"), ("database", "doc-001")]
+    assert deleted == [("database", "doc-001"), ("embeddings", "doc-001")]
     assert not (upload_root / stored_filename).exists()
 
 
@@ -658,6 +666,14 @@ def test_delete_document_cleanup_failure(monkeypatch, tmp_path):
         },
     )
 
+    monkeypatch.setattr(main_module, "delete_document", lambda document_id: True)
+    monkeypatch.setattr(main_module, "list_documents", lambda: [])
+    monkeypatch.setattr(
+        main_module.restoration_service,
+        "restore",
+        lambda: {"restored_documents": 0, "skipped_documents": 0},
+    )
+
     def fail_cleanup(document_id):
         raise RuntimeError("cleanup secret")
 
@@ -667,7 +683,7 @@ def test_delete_document_cleanup_failure(monkeypatch, tmp_path):
         response = client.delete("/documents/doc-001")
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "Document cleanup failed."
+    assert response.json()["detail"] == "Document deleted, but file cleanup failed."
 
 
 def test_delete_document_preserves_other_document(monkeypatch, tmp_path):
@@ -707,3 +723,119 @@ def test_delete_document_preserves_other_document(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     assert (upload_root / "doc-002.pdf").exists()
+
+
+def test_delete_document_database_failure_preserves_files(monkeypatch, tmp_path):
+    upload_root = tmp_path / "uploads"
+    upload_root.mkdir()
+    pdf_path = upload_root / "doc-001.pdf"
+    pdf_path.write_bytes(b"%PDF")
+
+    monkeypatch.setattr(main_module, "UPLOAD_ROOT", upload_root)
+    monkeypatch.setattr(
+        main_module,
+        "get_document",
+        lambda document_id: {
+            "document_id": document_id,
+            "stored_filename": "doc-001.pdf",
+            "status": "completed",
+        },
+    )
+
+    embedding_calls = []
+
+    monkeypatch.setattr(
+        main_module,
+        "delete_document_embeddings",
+        lambda document_id: embedding_calls.append(document_id),
+    )
+
+    def fail_database_delete(document_id):
+        raise RuntimeError("Database failure")
+
+    monkeypatch.setattr(
+        main_module,
+        "delete_document",
+        fail_database_delete,
+    )
+
+    with TestClient(main_module.app) as client:
+        response = client.delete("/documents/doc-001")
+
+    assert response.status_code == 500
+    assert pdf_path.exists()
+    assert embedding_calls == []
+
+
+def test_delete_document_restoration_failure_preserves_files(
+    monkeypatch, tmp_path
+):
+    upload_root = tmp_path / "uploads"
+    upload_root.mkdir()
+    pdf_path = upload_root / "doc-001.pdf"
+    pdf_path.write_bytes(b"%PDF")
+
+    monkeypatch.setattr(main_module, "UPLOAD_ROOT", upload_root)
+    monkeypatch.setattr(
+        main_module,
+        "get_document",
+        lambda document_id: {
+            "document_id": document_id,
+            "stored_filename": "doc-001.pdf",
+            "status": "completed",
+        },
+    )
+
+    database_calls = []
+    embedding_calls = []
+
+    monkeypatch.setattr(
+        main_module,
+        "delete_document",
+        lambda document_id: database_calls.append(document_id) or True,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "delete_document_embeddings",
+        lambda document_id: embedding_calls.append(document_id),
+    )
+    monkeypatch.setattr(main_module, "list_documents", lambda: [])
+
+    def fail_restoration():
+        raise RuntimeError("Restoration failure")
+
+    with TestClient(main_module.app) as client:
+        monkeypatch.setattr(
+            main_module.restoration_service,
+            "restore",
+            fail_restoration,
+        )
+        response = client.delete("/documents/doc-001")
+
+    assert response.status_code == 500
+    assert pdf_path.exists()
+    assert database_calls == ["doc-001"]
+    assert embedding_calls == []
+
+
+def test_startup_status_endpoint_reports_restoration_state(monkeypatch):
+    monkeypatch.setattr(main_module.restoration_service, "restore", lambda: {
+        "restored_documents": 2,
+        "skipped_documents": 1,
+    })
+    monkeypatch.setattr(
+        main_module.restoration_service,
+        "last_skipped_documents",
+        [{"document_id": "doc-bad", "reason": "missing embedding file"}],
+        raising=False,
+    )
+
+    with TestClient(main_module.app) as client:
+        response = client.get("/startup-status")
+
+    assert response.status_code == 200
+    assert response.json()["restored_documents"] == 2
+    assert response.json()["skipped_documents"] == 1
+    assert response.json()["corrupt_documents"] == [
+        {"document_id": "doc-bad", "reason": "missing embedding file"}
+    ]

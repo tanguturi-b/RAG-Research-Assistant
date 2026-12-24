@@ -66,6 +66,10 @@ def test_successful_generation_and_request_payload():
         "model": "qwen2.5:3b",
         "messages": [{"role": "user", "content": "What is DPR?"}],
         "stream": False,
+        "options": {
+            "temperature": 0.1,
+            "seed": 42,
+        },
     }
 
 

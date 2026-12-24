@@ -1,6 +1,7 @@
 import {
   CloseIcon,
   DocumentIcon,
+  FlaskIcon,
   HomeIcon,
   LogoMark,
   SettingsIcon,
@@ -11,11 +12,19 @@ import '../styles/sidebar.css'
 
 const NAV_ITEMS = [
   { id: 'home', label: 'Home', icon: HomeIcon },
-  { id: 'documents', label: 'My Documents', icon: DocumentIcon, active: true },
+  { id: 'documents', label: 'My Documents', icon: DocumentIcon },
+  { id: 'lab', label: 'Retrieval Lab', icon: FlaskIcon },
   { id: 'assistant', label: 'Research Assistant', icon: SparkleIcon },
 ]
 
-function Sidebar({ isOpen, onClose, startupStatus, startupError }) {
+function Sidebar({
+  isOpen,
+  onClose,
+  startupStatus,
+  startupError,
+  activeView = 'documents',
+  onSelectView,
+}) {
   const hasSkipped =
     startupStatus &&
     (startupStatus.skippedDocuments > 0 ||
@@ -63,12 +72,19 @@ function Sidebar({ isOpen, onClose, startupStatus, startupError }) {
           <nav className="sidebar-nav">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon
+              const isActive = activeView === item.id
               return (
                 <button
                   key={item.id}
                   type="button"
-                  className={`sidebar-nav-item${item.active ? ' is-active' : ''}`}
-                  aria-current={item.active ? 'page' : undefined}
+                  className={`sidebar-nav-item${isActive ? ' is-active' : ''}`}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => {
+                    if (typeof onSelectView === 'function') {
+                      onSelectView(item.id)
+                    }
+                    onClose?.()
+                  }}
                 >
                   <span className="sidebar-nav-icon">
                     <Icon size={17} />
@@ -104,7 +120,17 @@ function Sidebar({ isOpen, onClose, startupStatus, startupError }) {
       </div>
 
       <div className="sidebar-footer">
-        <button type="button" className="sidebar-nav-item">
+        <button
+          type="button"
+          className={`sidebar-nav-item${activeView === 'settings' ? ' is-active' : ''}`}
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+          onClick={() => {
+            if (typeof onSelectView === 'function') {
+              onSelectView('settings')
+            }
+            onClose?.()
+          }}
+        >
           <span className="sidebar-nav-icon">
             <SettingsIcon size={17} />
           </span>

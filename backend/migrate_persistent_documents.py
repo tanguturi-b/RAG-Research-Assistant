@@ -24,10 +24,13 @@ from backend.embedding_storage import (
 )
 from backend.embeddings import generate_embeddings
 from backend.pdf_reader import extract_text
+from backend.config import UPLOAD_ROOT as CONFIG_UPLOAD_ROOT
+from backend.config import EMBEDDING_ROOT as CONFIG_EMBEDDING_ROOT
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_UPLOAD_ROOT = PROJECT_ROOT / "data" / "uploads"
+DEFAULT_UPLOAD_ROOT = CONFIG_UPLOAD_ROOT
+DEFAULT_EMBEDDING_ROOT = CONFIG_EMBEDDING_ROOT
 
 
 class MigrationError(RuntimeError):

@@ -1,14 +1,26 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Sidebar from './components/Sidebar.jsx'
 import KnowledgeBasePanel from './components/KnowledgeBasePanel.jsx'
 import AssistantPanel from './components/AssistantPanel.jsx'
+import RetrievalLabPanel from './components/RetrievalLabPanel.jsx'
+import HomeView from './components/HomeView.jsx'
+import SettingsView from './components/SettingsView.jsx'
+import DocumentPreviewModal from './components/DocumentPreviewModal.jsx'
 import { MenuIcon } from './components/Icons.jsx'
 import { useDocuments } from './hooks/useDocuments.js'
 import { useAssistant } from './hooks/useAssistant.js'
+import { fetchRetrievalLabStatus } from './api/retrievalLab.js'
 
 function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [activeView, setActiveView] = useState('documents')
   const [mobilePanel, setMobilePanel] = useState('documents')
+  const [previewDoc, setPreviewDoc] = useState(null)
+
+  const [labStatus, setLabStatus] = useState(null)
+  const [labStatusLoading, setLabStatusLoading] = useState(false)
+  const [labStatusError, setLabStatusError] = useState(null)
+
   const {
     documents,
     loading,
@@ -16,6 +28,10 @@ function App() {
     refreshDocuments,
     startupStatus,
     startupError,
+    loadStartupStatus,
+    setStartupStatus,
+    setStartupError,
+    previewUrls,
     uploading,
     uploadProgress,
     uploadPhase,
@@ -37,8 +53,74 @@ function App() {
     clearError: clearAssistantError,
   } = useAssistant({ topK: 5 })
 
+  const refreshLabStatus = useCallback(async ({ signal } = {}) => {
+    setLabStatusLoading(true)
+    setLabStatusError(null)
+    try {
+      const data = await fetchRetrievalLabStatus({ signal })
+      setLabStatus(data)
+      return data
+    } catch (error) {
+      if (error?.name === 'AbortError') return null
+      setLabStatusError(error?.message || 'Unable to load stack status.')
+      return null
+    } finally {
+      if (!signal?.aborted) {
+        setLabStatusLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    refreshLabStatus({ signal: controller.signal })
+    return () => controller.abort()
+  }, [refreshLabStatus])
+
+  const handleRefreshHome = useCallback(async () => {
+    await Promise.allSettled([
+      refreshDocuments(),
+      loadStartupStatus(),
+      refreshLabStatus(),
+    ])
+  }, [refreshDocuments, loadStartupStatus, refreshLabStatus])
+
+  const handleSyncStatuses = useCallback(
+    ({ startup, lab }) => {
+      if (startup !== undefined) {
+        setStartupStatus(startup)
+        setStartupError(null)
+      }
+      if (lab !== undefined) {
+        setLabStatus(lab)
+        setLabStatusError(null)
+      }
+    },
+    [setStartupStatus, setStartupError],
+  )
+
+  function handleSelectView(view) {
+    setActiveView(view)
+    if (view === 'documents') {
+      setMobilePanel('documents')
+    } else if (view === 'assistant') {
+      setMobilePanel('assistant')
+    } else {
+      setMobilePanel(view)
+    }
+    if (view === 'home') {
+      refreshLabStatus()
+    }
+  }
+
+  const shellClass = `workspace-shell is-${activeView}-view`
+  const showKbOnMobile = activeView === 'documents' && mobilePanel === 'documents'
+  const showAssistantOnMobile =
+    activeView === 'assistant' ||
+    (activeView === 'documents' && mobilePanel === 'assistant')
+
   return (
-    <div className="workspace-shell">
+    <div className={shellClass}>
       <div className="mobile-topbar">
         <div className="mobile-topbar-left">
           <button
@@ -56,20 +138,49 @@ function App() {
           <button
             type="button"
             role="tab"
-            aria-selected={mobilePanel === 'documents'}
-            className={`mobile-tab-btn${mobilePanel === 'documents' ? ' is-active' : ''}`}
-            onClick={() => setMobilePanel('documents')}
+            aria-selected={activeView === 'home'}
+            className={`mobile-tab-btn${activeView === 'home' ? ' is-active' : ''}`}
+            onClick={() => handleSelectView('home')}
           >
-            Knowledge Base
+            Home
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={mobilePanel === 'assistant'}
-            className={`mobile-tab-btn${mobilePanel === 'assistant' ? ' is-active' : ''}`}
-            onClick={() => setMobilePanel('assistant')}
+            aria-selected={activeView === 'documents' && mobilePanel === 'documents'}
+            className={`mobile-tab-btn${activeView === 'documents' && mobilePanel === 'documents' ? ' is-active' : ''}`}
+            onClick={() => {
+              setActiveView('documents')
+              setMobilePanel('documents')
+            }}
           >
-            Assistant
+            Docs
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={
+              activeView === 'assistant' ||
+              (activeView === 'documents' && mobilePanel === 'assistant')
+            }
+            className={`mobile-tab-btn${
+              activeView === 'assistant' ||
+              (activeView === 'documents' && mobilePanel === 'assistant')
+                ? ' is-active'
+                : ''
+            }`}
+            onClick={() => handleSelectView('assistant')}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'lab'}
+            className={`mobile-tab-btn${activeView === 'lab' ? ' is-active' : ''}`}
+            onClick={() => handleSelectView('lab')}
+          >
+            Lab
           </button>
         </div>
       </div>
@@ -85,7 +196,25 @@ function App() {
         onClose={() => setSidebarOpen(false)}
         startupStatus={startupStatus}
         startupError={startupError}
+        activeView={activeView}
+        onSelectView={handleSelectView}
       />
+
+      {activeView === 'home' ? (
+        <HomeView
+          documents={documents}
+          loading={loading}
+          loadError={loadError}
+          startupStatus={startupStatus}
+          startupError={startupError}
+          labStatus={labStatus}
+          labStatusLoading={labStatusLoading}
+          labStatusError={labStatusError}
+          onRefreshAll={handleRefreshHome}
+          onNavigate={handleSelectView}
+          onPreviewDocument={setPreviewDoc}
+        />
+      ) : null}
 
       <KnowledgeBasePanel
         documents={documents}
@@ -104,7 +233,8 @@ function App() {
         deleteError={deleteError}
         onDelete={handleDelete}
         onClearDeleteError={clearDeleteError}
-        hiddenOnMobile={mobilePanel !== 'documents'}
+        onPreviewDocument={setPreviewDoc}
+        hiddenOnMobile={!showKbOnMobile}
       />
 
       <AssistantPanel
@@ -114,7 +244,27 @@ function App() {
         onAsk={ask}
         onNewConversation={newConversation}
         onClearError={clearAssistantError}
-        hiddenOnMobile={mobilePanel !== 'assistant'}
+        hiddenOnMobile={!showAssistantOnMobile}
+      />
+
+      {activeView === 'lab' ? (
+        <RetrievalLabPanel hiddenOnMobile={activeView !== 'lab'} />
+      ) : null}
+
+      {activeView === 'settings' ? (
+        <SettingsView
+          startupStatus={startupStatus}
+          startupError={startupError}
+          labStatus={labStatus}
+          labStatusError={labStatusError}
+          onSyncStatuses={handleSyncStatuses}
+        />
+      ) : null}
+
+      <DocumentPreviewModal
+        doc={previewDoc}
+        previewUrl={previewDoc ? previewUrls[previewDoc.id] || null : null}
+        onClose={() => setPreviewDoc(null)}
       />
     </div>
   )

@@ -35,6 +35,7 @@ class RestorationService:
         self.get_chunks_for_document = get_chunks_for_document
         self.embedding_root = Path(embedding_root)
         self.logger = logger or logging.getLogger(__name__)
+        self.last_skipped_documents: list[dict[str, Any]] = []
 
     def restore(self) -> dict[str, Any]:
         """Restore valid completed documents and rebuild retrieval indexes."""
@@ -43,6 +44,7 @@ class RestorationService:
             documents = self.list_documents(self.db_path)
         except Exception as exc:
             self.logger.exception("Could not list documents for restoration: %s", exc)
+            self.last_skipped_documents = []
             return {"restored_documents": 0, "skipped_documents": 0}
 
         completed_documents = [
@@ -53,10 +55,15 @@ class RestorationService:
 
         valid_sets = []
         skipped = 0
+        skipped_documents = []
         for document in completed_documents:
             document_id = document.get("document_id")
             if not isinstance(document_id, str) or not document_id:
                 skipped += 1
+                skipped_documents.append({
+                    "document_id": None,
+                    "reason": "Document has no valid document_id.",
+                })
                 continue
 
             try:
@@ -82,6 +89,10 @@ class RestorationService:
                 valid_sets.append((chunks, embeddings))
             except Exception as exc:
                 skipped += 1
+                skipped_documents.append({
+                    "document_id": document_id,
+                    "reason": str(exc),
+                })
                 self.logger.exception(
                     "Skipping document %s during embedding restoration: %s",
                     document_id,
@@ -101,6 +112,7 @@ class RestorationService:
         self.retrieval_service.reranker = reranker
         self.retrieval_service.refresh()
 
+        self.last_skipped_documents = skipped_documents
         return {
             "restored_documents": len(valid_sets),
             "skipped_documents": skipped,

@@ -62,6 +62,10 @@ class OllamaClient:
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
+            "options": {
+                "temperature": 0.1,
+                "seed": 42,
+            },
         }
         request = urllib.request.Request(
             f"{self.base_url}/api/chat",

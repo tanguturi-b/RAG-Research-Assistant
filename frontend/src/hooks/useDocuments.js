@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   deleteDocument,
   fetchDocuments,
@@ -23,6 +23,10 @@ export function useDocuments() {
 
   const [deletingId, setDeletingId] = useState(null)
   const [deleteError, setDeleteError] = useState(null)
+
+  // Ephemeral browser-memory PDF preview URLs for files uploaded in this session.
+  const [previewUrls, setPreviewUrls] = useState({})
+  const previewUrlsRef = useRef({})
 
   const refreshDocuments = useCallback(async ({ signal, silent = false } = {}) => {
     if (!silent) {
@@ -72,6 +76,49 @@ export function useDocuments() {
     return () => controller.abort()
   }, [refreshDocuments, loadStartupStatus])
 
+  useEffect(() => {
+    return () => {
+      Object.values(previewUrlsRef.current).forEach((url) => {
+        if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(url)
+        }
+      })
+      previewUrlsRef.current = {}
+    }
+  }, [])
+
+  const registerPreviewFile = useCallback((documentId, file) => {
+    if (
+      !documentId ||
+      !file ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return
+    }
+    const previousUrl = previewUrlsRef.current[documentId]
+    if (previousUrl) {
+      URL.revokeObjectURL(previousUrl)
+    }
+    const nextUrl = URL.createObjectURL(file)
+    previewUrlsRef.current[documentId] = nextUrl
+    setPreviewUrls((prev) => ({ ...prev, [documentId]: nextUrl }))
+  }, [])
+
+  const revokePreviewFile = useCallback((documentId) => {
+    const existingUrl = previewUrlsRef.current[documentId]
+    if (!existingUrl) return
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(existingUrl)
+    }
+    delete previewUrlsRef.current[documentId]
+    setPreviewUrls((prev) => {
+      const next = { ...prev }
+      delete next[documentId]
+      return next
+    })
+  }, [])
+
   const clearUploadFeedback = useCallback(() => {
     setUploadError(null)
     setUploadSuccess(null)
@@ -110,6 +157,10 @@ export function useDocuments() {
           },
         })
 
+        if (result?.document_id) {
+          registerPreviewFile(result.document_id, file)
+        }
+
         setUploadSuccess(
           `Uploaded "${result.filename}" (${result.total_pages} pages, ${result.total_chunks} chunks indexed).`,
         )
@@ -127,7 +178,7 @@ export function useDocuments() {
         setUploadPhase('idle')
       }
     },
-    [uploading, refreshDocuments],
+    [uploading, refreshDocuments, registerPreviewFile],
   )
 
   const handleDelete = useCallback(
@@ -139,6 +190,7 @@ export function useDocuments() {
 
       try {
         await deleteDocument(documentId)
+        revokePreviewFile(documentId)
         await refreshDocuments({ silent: true })
         setLoadError(null)
         return true
@@ -149,7 +201,7 @@ export function useDocuments() {
         setDeletingId(null)
       }
     },
-    [deletingId, refreshDocuments],
+    [deletingId, refreshDocuments, revokePreviewFile],
   )
 
   return {
@@ -160,6 +212,10 @@ export function useDocuments() {
     refreshDocuments,
     startupStatus,
     startupError,
+    loadStartupStatus,
+    setStartupStatus,
+    setStartupError,
+    previewUrls,
     uploading,
     uploadProgress,
     uploadPhase,

@@ -1,4 +1,5 @@
 import numpy as np
+from threading import RLock
 
 
 class VectorStore:
@@ -7,51 +8,56 @@ class VectorStore:
         self.dimension = dimension
         self.chunks = []
         self.embeddings = np.empty((0, dimension), dtype=np.float32)
+        self.lock = RLock()
 
     def add_chunks(self, chunks, embeddings):
+        with self.lock:
+            embeddings = np.asarray(embeddings, dtype=np.float32)
 
-        embeddings = np.asarray(embeddings, dtype=np.float32)
+            if embeddings.ndim != 2 or embeddings.shape[1] != self.dimension:
+                raise ValueError("Embedding dimensions are incorrect.")
 
-        if embeddings.ndim != 2 or embeddings.shape[1] != self.dimension:
-            raise ValueError("Embedding dimensions are incorrect.")
+            if len(chunks) != len(embeddings):
+                raise ValueError("Chunk and embedding counts must match.")
 
-        if len(chunks) != len(embeddings):
-            raise ValueError("Chunk and embedding counts must match.")
+            if len(embeddings) == 0:
+                return
 
-        if len(embeddings) == 0:
-            return
-
-        self.embeddings = (
-            embeddings.copy()
-            if len(self.embeddings) == 0
-            else np.vstack((self.embeddings, embeddings))
-        )
-        self.chunks.extend(chunks)
+            self.embeddings = (
+                embeddings.copy()
+                if len(self.embeddings) == 0
+                else np.vstack((self.embeddings, embeddings))
+            )
+            self.chunks.extend(chunks)
 
     def search(self, query_embedding, top_k=5):
+        with self.lock:
+            if top_k <= 0:
+                raise ValueError("top_k must be greater than zero.")
 
-        if top_k <= 0:
-            raise ValueError("top_k must be greater than zero.")
+            if len(self.chunks) == 0:
+                return []
 
-        if len(self.chunks) == 0:
-            return []
+            query_embedding = np.asarray(
+                query_embedding, dtype=np.float32
+            ).reshape(1, -1)
 
-        query_embedding = np.asarray(
-            query_embedding, dtype=np.float32
-        ).reshape(1, -1)
+            if query_embedding.shape[1] != self.dimension:
+                raise ValueError("Query embedding dimension is incorrect.")
 
-        if query_embedding.shape[1] != self.dimension:
-            raise ValueError("Query embedding dimension is incorrect.")
+            scores = (self.embeddings @ query_embedding[0]).astype(np.float32)
+            indices = np.arange(len(self.chunks))
+            ranked_indices = np.lexsort((indices, -scores))[: min(top_k, len(self.chunks))]
 
-        scores = (self.embeddings @ query_embedding[0]).astype(np.float32)
-        indices = np.arange(len(self.chunks))
-        ranked_indices = np.lexsort((indices, -scores))[: min(top_k, len(self.chunks))]
+            results = []
+            for index in ranked_indices:
+                results.append({
+                    "score": float(scores[index]),
+                    "chunk": self.chunks[int(index)]
+                })
 
-        results = []
-        for index in ranked_indices:
-            results.append({
-                "score": float(scores[index]),
-                "chunk": self.chunks[int(index)]
-            })
+            return results
 
-        return results
+    def is_empty(self) -> bool:
+        with self.lock:
+            return not self.chunks

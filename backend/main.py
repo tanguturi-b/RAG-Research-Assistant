@@ -1,12 +1,24 @@
 
-import os
 import logging
+import asyncio
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path, PureWindowsPath
+from typing import Literal
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, field_validator, model_validator
+from backend.config import (
+    DATA_DIR,
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL,
+    OLLAMA_TIMEOUT,
+    PROJECT_ROOT,
+    UPLOAD_ROOT as CONFIG_UPLOAD_ROOT,
+)
 
 from backend.pdf_reader import extract_text
 from backend.chunker import chunk_pages
@@ -50,16 +62,40 @@ from backend.embedding_storage import (
     delete_document_embeddings,
 )
 from backend.restoration_service import RestorationService
+from backend.retrieval_lab_service import (
+    BenchmarkQuestionNotFoundError,
+    BenchmarkUnavailableError,
+    CorpusEmptyError,
+    DEFAULT_CANDIDATE_K,
+    DEFAULT_RERANKER_BATCH_SIZE,
+    DEFAULT_TOP_K,
+    RetrievalLabService,
+)
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-UPLOAD_ROOT = PROJECT_ROOT / "data" / "uploads"
+UPLOAD_ROOT = CONFIG_UPLOAD_ROOT
+
+startup_report = {"restored_documents": 0, "skipped_documents": 0}
+startup_corrupt_documents = []
+
+index_lock = __import__("threading").RLock()
+
+
+def vector_store_is_empty() -> bool:
+    is_empty = getattr(vector_store, "is_empty", None)
+    if callable(is_empty):
+        return is_empty()
+    return not vector_store.chunks
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     initialize_database()
-    restoration_service.restore()
+    report = restoration_service.restore()
+    app.state.startup_report = report
+    app.state.startup_corrupt_documents = list(
+        getattr(restoration_service, "last_skipped_documents", [])
+    )
     yield
 
 
@@ -86,7 +122,11 @@ def initialize_optional_reranker():
 
 initialize_optional_reranker()
 
-llm_client = OllamaClient()
+llm_client = OllamaClient(
+    base_url=OLLAMA_BASE_URL,
+    model=OLLAMA_MODEL,
+    timeout=OLLAMA_TIMEOUT,
+)
 answer_service = AnswerService(llm_client=llm_client)
 restoration_service = RestorationService(
     vector_store,
@@ -96,6 +136,34 @@ restoration_service = RestorationService(
     get_chunks_for_document=get_chunks_for_document,
     embedding_root=DEFAULT_EMBEDDING_ROOT,
 )
+retrieval_lab_service = RetrievalLabService(
+    live_retrieval_service_getter=lambda: retrieval_service,
+    live_vector_store_getter=lambda: vector_store,
+    live_lock=index_lock,
+    embedding_function=generate_embeddings,
+    data_dir=DATA_DIR,
+)
+
+
+class RetrievalCompareRequest(BaseModel):
+    query: str
+    corpus: Literal["live", "benchmark"] = "live"
+    top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=20)
+    candidate_k: int = Field(default=DEFAULT_CANDIDATE_K, ge=1, le=100)
+    reranker_batch_size: int = Field(default=DEFAULT_RERANKER_BATCH_SIZE, ge=1, le=64)
+
+    @field_validator("top_k", "candidate_k", "reranker_batch_size", mode="before")
+    @classmethod
+    def reject_boolean_ints(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Value must be an integer.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_candidate_pool(self):
+        if self.candidate_k < self.top_k:
+            raise ValueError("candidate_k must be greater than or equal to top_k.")
+        return self
 
 
 class SearchRequest(BaseModel):
@@ -113,6 +181,7 @@ class AnswerRequest(BaseModel):
         if isinstance(value, bool):
             raise ValueError("top_k must be an integer")
         return value
+
 
 
 def public_document(document):
@@ -145,10 +214,54 @@ def validate_stored_filename(stored_filename):
     return stored_filename
 
 
+def sanitize_pdf_download_filename(filename, fallback_id):
+    raw_name = PureWindowsPath(filename or "").name if isinstance(filename, str) else ""
+    cleaned = re.sub(r'[\r\n\x00-\x1f\x7f"\\/;:]', "_", raw_name).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        cleaned = f"{fallback_id}.pdf"
+    if not cleaned.lower().endswith(".pdf"):
+        cleaned = f"{cleaned}.pdf"
+    ascii_fallback = cleaned.encode("ascii", "ignore").decode("ascii").strip(" .")
+    if not ascii_fallback or ascii_fallback in (".", ".."):
+        ascii_fallback = f"{fallback_id}.pdf"
+    if not ascii_fallback.lower().endswith(".pdf"):
+        ascii_fallback = f"{ascii_fallback}.pdf"
+    return cleaned, ascii_fallback
+
+
+def validate_document_id_param(document_id):
+    if not isinstance(document_id, str) or not document_id.strip():
+        return False
+    if document_id in (".", "..") or ".." in document_id:
+        return False
+    if "/" in document_id or "\\" in document_id or "\x00" in document_id:
+        return False
+    if PureWindowsPath(document_id).name != document_id:
+        return False
+    return True
+
+
 @app.get("/")
 def home():
     return {
         "message": "Research Intelligence Assistant is running!"
+    }
+
+
+@app.get("/startup-status")
+def startup_status():
+    """Report startup restoration health without exposing stored paths."""
+
+    return {
+        "restored_documents": getattr(app.state, "startup_report", {}).get(
+            "restored_documents", 0
+        ),
+        "skipped_documents": getattr(app.state, "startup_report", {}).get(
+            "skipped_documents", 0
+        ),
+        "corrupt_documents": getattr(
+            app.state, "startup_corrupt_documents", []
+        ),
     }
 
 
@@ -163,13 +276,8 @@ async def upload_pdf(file: UploadFile = File(...)):
 
     document_id = uuid4().hex
     stored_filename = f"{document_id}.pdf"
-
-    os.makedirs("data/uploads", exist_ok=True)
-
-    file_path = os.path.join(
-        "data/uploads",
-        stored_filename
-    )
+    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    file_path = UPLOAD_ROOT / stored_filename
 
     # Register document before processing
     register_document(
@@ -188,61 +296,85 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="The uploaded PDF is empty."
             )
 
-        with open(file_path, "wb") as buffer:
-            buffer.write(content)
+        def write_upload():
+            with file_path.open("wb") as buffer:
+                buffer.write(content)
 
-        # 1. Extract text
-        pages = extract_text(file_path)
+        await asyncio.to_thread(write_upload)
 
-        # 2. Create chunks
-        chunks = chunk_pages(pages, file.filename)
+        def process_upload():
+            # 1. Extract text
+            pages = extract_text(str(file_path))
 
-        if not chunks:
-            raise HTTPException(
-                status_code=400,
-                detail="No readable text found in this PDF."
+            # 2. Create chunks
+            chunks = chunk_pages(pages, file.filename)
+
+            if not chunks:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No readable text found in this PDF.",
+                )
+
+            for chunk in chunks:
+                chunk["document_id"] = document_id
+
+            # 3. Generate embeddings
+            texts = [chunk["text"] for chunk in chunks]
+            embeddings = generate_embeddings(texts)
+
+            # Persist chunks and embeddings before marking the document completed.
+            save_chunks(document_id, chunks)
+            sqlite_chunks = get_chunks_for_document(document_id)
+            chunk_ids = [chunk["chunk_id"] for chunk in sqlite_chunks]
+            save_document_embeddings(
+                document_id,
+                embeddings,
+                chunk_ids=chunk_ids,
             )
 
-        # Attach document ID to every chunk
-        for chunk in chunks:
-            chunk["document_id"] = document_id
+            # 4. Store embeddings in the NumPy vector store
+            with index_lock:
+                vector_store.add_chunks(chunks, embeddings)
+                retrieval_service.refresh()
 
-        # 3. Generate embeddings
-        texts = [chunk["text"] for chunk in chunks]
-        embeddings = generate_embeddings(texts)
+            # 5. Update document status
+            update_document_status(
+                document_id=document_id,
+                status="completed",
+                total_pages=len(pages),
+                total_chunks=len(chunks),
+            )
+            return len(pages), len(chunks)
 
-        # Persist chunks and embeddings before marking the document completed.
-        save_chunks(document_id, chunks)
-        sqlite_chunks = get_chunks_for_document(document_id)
-        chunk_ids = [chunk["chunk_id"] for chunk in sqlite_chunks]
-        save_document_embeddings(
-            document_id,
-            embeddings,
-            chunk_ids=chunk_ids,
-        )
-
-        # 4. Store embeddings in the NumPy vector store
-        vector_store.add_chunks(chunks, embeddings)
-        retrieval_service.refresh()
-
-        # 5. Update document status
-        update_document_status(
-            document_id=document_id,
-            status="completed",
-            total_pages=len(pages),
-            total_chunks=len(chunks)
-        )
+        total_pages, total_chunks = await asyncio.to_thread(process_upload)
 
         return {
             "document_id": document_id,
             "filename": file.filename,
-            "total_pages": len(pages),
-            "total_chunks": len(chunks),
+            "total_pages": total_pages,
+            "total_chunks": total_chunks,
             "status": "completed",
             "message": "PDF processed and indexed successfully."
         }
 
     except HTTPException as error:
+        try:
+            delete_document_embeddings(document_id)
+        except Exception:
+            pass
+        try:
+            delete_chunks(document_id)
+        except Exception:
+            pass
+        try:
+            file_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            with index_lock:
+                restoration_service.restore()
+        except Exception:
+            logger.exception("Could not rebuild indexes after upload rejection.")
         update_document_status(
             document_id=document_id,
             status="failed",
@@ -259,6 +391,15 @@ async def upload_pdf(file: UploadFile = File(...)):
             delete_chunks(document_id)
         except Exception:
             pass
+        try:
+            file_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            with index_lock:
+                restoration_service.restore()
+        except Exception:
+            logger.exception("Could not rebuild indexes after upload failure.")
         update_document_status(
             document_id=document_id,
             status="failed",
@@ -302,6 +443,69 @@ def get_document_details(document_id: str):
     return public_document(document)
 
 
+@app.get("/documents/{document_id}/file")
+def get_document_file(document_id: str, download: bool = False):
+    """Stream the original stored PDF file for inline preview or download."""
+
+    if not validate_document_id_param(document_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document identifier.",
+        )
+
+    document = get_document(document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found.",
+        )
+
+    try:
+        stored_filename = validate_stored_filename(document["stored_filename"])
+    except (KeyError, ValueError):
+        logger.error("Invalid stored_filename for document %s", document_id)
+        raise HTTPException(
+            status_code=404,
+            detail="Document file not found.",
+        )
+
+    try:
+        upload_root = UPLOAD_ROOT.resolve()
+        file_path = (UPLOAD_ROOT / stored_filename).resolve()
+    except OSError:
+        logger.exception("Failed to resolve storage path for document %s", document_id)
+        raise HTTPException(
+            status_code=404,
+            detail="Document file not found.",
+        )
+
+    if file_path.parent != upload_root or not file_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Document file not found.",
+        )
+
+    safe_name, ascii_fallback = sanitize_pdf_download_filename(
+        document.get("filename"),
+        document_id,
+    )
+    disposition = "attachment" if download else "inline"
+    encoded_name = quote(safe_name, safe="")
+
+    return FileResponse(
+        path=file_path,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'{disposition}; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{encoded_name}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 
 @app.post("/search")
 def search_documents(request: SearchRequest):
@@ -312,17 +516,18 @@ def search_documents(request: SearchRequest):
             detail="Please enter a question."
         )
 
-    if not vector_store.chunks:
+    if vector_store_is_empty():
         raise HTTPException(
             status_code=400,
             detail="Upload a PDF before searching."
         )
 
     try:
-        results = retrieval_service.search(
-            request.question,
-            top_k=request.top_k
-        )
+        with index_lock:
+            results = retrieval_service.search(
+                request.question,
+                top_k=request.top_k
+            )
 
         return {
             "question": request.question,
@@ -352,24 +557,25 @@ def answer_question(request: AnswerRequest):
             detail="Please enter a question."
         )
 
-    if not vector_store.chunks:
+    if vector_store_is_empty():
         raise HTTPException(
             status_code=400,
             detail="Upload a PDF before searching."
         )
 
     try:
-        if getattr(retrieval_service, "reranker", None) is not None:
-            retrieved_results = retrieval_service.reranked_search(
-                request.question,
-                top_k=request.top_k,
-                candidate_k=max(request.top_k * 3, 30),
-            )
-        else:
-            retrieved_results = retrieval_service.search(
-                request.question,
-                top_k=request.top_k,
-            )
+        with index_lock:
+            if getattr(retrieval_service, "reranker", None) is not None:
+                retrieved_results = retrieval_service.reranked_search(
+                    request.question,
+                    top_k=request.top_k,
+                    candidate_k=max(request.top_k * 3, 30),
+                )
+            else:
+                retrieved_results = retrieval_service.search(
+                    request.question,
+                    top_k=request.top_k,
+                )
     except RuntimeError as error:
         logger.exception("Retrieval failed")
         raise HTTPException(
@@ -410,67 +616,212 @@ def answer_question(request: AnswerRequest):
 
 @app.delete("/documents/{document_id}")
 def delete_document_endpoint(document_id: str):
-    document = get_document(document_id)
-    if document is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
-    if document.get("status") == "processing":
-        raise HTTPException(
-            status_code=409,
-            detail="Document is currently processing.",
-        )
+    logger.info("DELETE request received for document_id=%s", document_id)
 
-    try:
-        stored_filename = validate_stored_filename(document["stored_filename"])
-    except (KeyError, ValueError):
-        logger.error("Invalid stored_filename for document %s", document_id)
-        raise HTTPException(status_code=400, detail="Invalid stored filename.")
+    with index_lock:
+        document = get_document(document_id)
 
-    upload_path = (UPLOAD_ROOT / stored_filename).resolve()
-    try:
-        upload_root = UPLOAD_ROOT.resolve()
-        if upload_path.parent != upload_root:
-            raise ValueError("Stored PDF is outside upload directory.")
-    except (OSError, ValueError):
-        logger.error("Unsafe upload path for document %s", document_id)
-        raise HTTPException(status_code=400, detail="Invalid stored filename.")
+        if document is None:
+            logger.info(
+                "DELETE lookup result for document_id=%s: found=False",
+                document_id,
+            )
+            raise HTTPException(status_code=404, detail="Document not found.")
 
-    if not upload_path.is_file():
-        logger.error("Uploaded PDF missing for document %s", document_id)
-        raise HTTPException(status_code=500, detail="Document cleanup failed.")
-
-    try:
-        delete_document_embeddings(document_id)
-        upload_path.unlink()
-        if not delete_document(document_id):
-            raise RuntimeError("Document database record could not be deleted.")
-    except Exception as error:
-        logger.exception("Document cleanup failed for %s", document_id)
-        raise HTTPException(status_code=500, detail="Document cleanup failed.") from error
-
-    remaining_completed = [
-        item
-        for item in list_documents()
-        if item.get("status") == "completed"
-    ]
-    try:
-        restoration_result = restoration_service.restore()
-    except Exception as error:
-        logger.exception("Index restoration failed after deleting %s", document_id)
-        raise HTTPException(status_code=500, detail="Document cleanup failed.") from error
-
-    if (
-        restoration_result.get("skipped_documents", 0) > 0
-        or restoration_result.get("restored_documents", 0)
-        != len(remaining_completed)
-    ):
-        logger.error(
-            "Index restoration incomplete after deleting %s: %s",
+        logger.info(
+            "DELETE lookup result for document_id=%s: found=True status=%s",
             document_id,
-            restoration_result,
+            document.get("status"),
         )
-        raise HTTPException(status_code=500, detail="Document cleanup failed.")
 
-    return {
-        "document_id": document_id,
-        "status": "deleted",
-    }
+        if document.get("status") == "processing":
+            raise HTTPException(
+                status_code=409,
+                detail="Document is currently processing.",
+            )
+
+        try:
+            stored_filename = validate_stored_filename(
+                document["stored_filename"]
+            )
+        except (KeyError, ValueError):
+            logger.error("Invalid stored_filename for document %s", document_id)
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid stored filename.",
+            )
+
+        upload_path = (UPLOAD_ROOT / stored_filename).resolve()
+
+        try:
+            upload_root = UPLOAD_ROOT.resolve()
+            if upload_path.parent != upload_root:
+                raise ValueError("Unsafe upload path.")
+        except (OSError, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid stored filename.",
+            )
+
+        if not upload_path.is_file():
+            raise HTTPException(
+                status_code=500,
+                detail="Document cleanup failed.",
+            )
+
+        # Step 1: Delete the database record and its chunks.
+        try:
+            deleted = delete_document(document_id)
+        except Exception as error:
+            logger.exception("Database deletion failed for %s", document_id)
+            raise HTTPException(
+                status_code=500,
+                detail="Document cleanup failed.",
+            ) from error
+
+        if not deleted:
+            logger.info(
+                "DELETE database record already absent for document_id=%s",
+                document_id,
+            )
+            raise HTTPException(status_code=404, detail="Document not found.")
+
+        logger.info(
+            "DELETE database record removed for document_id=%s",
+            document_id,
+        )
+
+        # Step 2: Rebuild indexes from remaining documents.
+        try:
+            remaining_completed = [
+                item
+                for item in list_documents()
+                if item.get("status") == "completed"
+            ]
+
+            restoration_result = restoration_service.restore()
+
+            if (
+                not isinstance(restoration_result, dict)
+                or restoration_result.get("skipped_documents", 0) != 0
+                or restoration_result.get("restored_documents", 0)
+                != len(remaining_completed)
+            ):
+                raise RuntimeError("Index restoration was incomplete.")
+
+        except Exception as error:
+            logger.exception(
+                "Index restoration failed after deleting %s",
+                document_id,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Document deleted from database, but index restoration failed. Source files have been preserved.",
+            ) from error
+
+        logger.info(
+            "DELETE index restoration completed for document_id=%s: restored_documents=%d skipped_documents=%d",
+            document_id,
+            restoration_result.get("restored_documents", 0),
+            restoration_result.get("skipped_documents", 0),
+        )
+
+        # Step 3: Remove files only after successful restoration.
+        try:
+            embeddings_deleted = delete_document_embeddings(document_id)
+            upload_path.unlink()
+        except Exception as error:
+            logger.exception("File cleanup failed for %s", document_id)
+            raise HTTPException(
+                status_code=500,
+                detail="Document deleted, but file cleanup failed.",
+            ) from error
+
+        logger.info(
+            "DELETE file cleanup completed for document_id=%s: embeddings_deleted=%s pdf_deleted=True",
+            document_id,
+            embeddings_deleted,
+        )
+
+        logger.info(
+            "DELETE completed successfully for document_id=%s",
+            document_id,
+        )
+
+        return {
+            "document_id": document_id,
+            "status": "deleted",
+        }
+
+
+@app.get("/retrieval-lab/status")
+def retrieval_lab_status():
+    """Return Retrieval Lab readiness for live, benchmark, and reranker state."""
+
+    return retrieval_lab_service.get_status()
+
+
+@app.post("/retrieval-lab/compare")
+def retrieval_lab_compare(request: RetrievalCompareRequest):
+    """Compare BM25, Semantic, Hybrid RRF, and Cross-Encoder on one query."""
+
+    if not request.query.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a query.",
+        )
+
+    try:
+        return retrieval_lab_service.compare(
+            request.query,
+            corpus=request.corpus,
+            top_k=request.top_k,
+            candidate_k=request.candidate_k,
+            reranker_batch_size=request.reranker_batch_size,
+        )
+    except CorpusEmptyError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except BenchmarkUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        logger.exception("Retrieval Lab comparison failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Retrieval comparison failed.",
+        )
+
+
+@app.get("/retrieval-lab/benchmarks")
+def retrieval_lab_benchmarks():
+    """Return precomputed benchmark macro metrics across retrieval methods."""
+
+    try:
+        return retrieval_lab_service.get_benchmark_summary()
+    except BenchmarkUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except Exception:
+        logger.exception("Could not load benchmark summary")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load benchmark summary.",
+        )
+
+
+@app.get("/retrieval-lab/benchmarks/{question_id}")
+def retrieval_lab_benchmark_question(question_id: str):
+    """Return precomputed per-question comparison across retrieval methods."""
+
+    try:
+        return retrieval_lab_service.get_benchmark_question_comparison(question_id)
+    except BenchmarkQuestionNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except BenchmarkUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except Exception:
+        logger.exception("Could not load benchmark question %s", question_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load benchmark question comparison.",
+        )

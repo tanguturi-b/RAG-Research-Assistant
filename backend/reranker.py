@@ -6,15 +6,17 @@ import copy
 import json
 import math
 from pathlib import Path
+from threading import RLock
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
+from backend.config import RERANKER_MODEL_DIR
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MODEL_DIR = PROJECT_ROOT / "models" / "ms-marco-MiniLM-L6-v2"
+DEFAULT_MODEL_DIR = RERANKER_MODEL_DIR
 
 
 class Reranker:
@@ -67,6 +69,8 @@ class Reranker:
         self.max_sequence_length = self._determine_max_sequence_length()
         self.tokenizer.enable_truncation(self.max_sequence_length)
         self.tokenizer.enable_padding(length=None)
+        # Leaf lock serializing shared tokenizer and ONNX session inference.
+        self._inference_lock = RLock()
 
     def _determine_max_sequence_length(self) -> int:
         limits: list[int] = []
@@ -146,37 +150,38 @@ class Reranker:
         for batch_start in range(0, len(candidate_list), batch_size):
             batch = candidate_list[batch_start : batch_start + batch_size]
             passages = [candidate["chunk"]["text"] for candidate in batch]
-            encodings = self.tokenizer.encode_batch(
-                [(query, passage) for passage in passages]
-            )
-
-            lengths = {len(encoding.ids) for encoding in encodings}
-            if len(lengths) != 1:
-                raise RuntimeError(
-                    "Tokenizer batch did not return equally padded sequences."
+            with self._inference_lock:
+                encodings = self.tokenizer.encode_batch(
+                    [(query, passage) for passage in passages]
                 )
 
-            input_ids = np.asarray(
-                [encoding.ids for encoding in encodings],
-                dtype=np.int64,
-            )
-            attention_mask = np.asarray(
-                [encoding.attention_mask for encoding in encodings],
-                dtype=np.int64,
-            )
-            type_ids = np.asarray(
-                [encoding.type_ids for encoding in encodings],
-                dtype=np.int64,
-            )
+                lengths = {len(encoding.ids) for encoding in encodings}
+                if len(lengths) != 1:
+                    raise RuntimeError(
+                        "Tokenizer batch did not return equally padded sequences."
+                    )
 
-            outputs = self.session.run(
-                ["logits"],
-                {
-                    "input_ids": input_ids,
-                    "attention_mask": attention_mask,
-                    "token_type_ids": type_ids,
-                },
-            )
+                input_ids = np.asarray(
+                    [encoding.ids for encoding in encodings],
+                    dtype=np.int64,
+                )
+                attention_mask = np.asarray(
+                    [encoding.attention_mask for encoding in encodings],
+                    dtype=np.int64,
+                )
+                type_ids = np.asarray(
+                    [encoding.type_ids for encoding in encodings],
+                    dtype=np.int64,
+                )
+
+                outputs = self.session.run(
+                    ["logits"],
+                    {
+                        "input_ids": input_ids,
+                        "attention_mask": attention_mask,
+                        "token_type_ids": type_ids,
+                    },
+                )
             if not outputs:
                 raise RuntimeError("ONNX reranker session returned no logits.")
 

@@ -17,6 +17,7 @@ function DocumentLibrary({
   loadError,
   deletingId,
   onRequestDelete,
+  onPreviewDocument,
 }) {
   if (loading) {
     return (
@@ -98,7 +99,8 @@ function DocumentLibrary({
                   type="button"
                   className="doc-action-btn"
                   aria-label={`View ${doc.filename}`}
-                  title="View details"
+                  title="Preview document"
+                  onClick={() => onPreviewDocument?.(doc)}
                 >
                   <EyeIcon size={15} />
                 </button>

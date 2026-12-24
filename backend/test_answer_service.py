@@ -232,3 +232,152 @@ def test_missing_llm_client_is_rejected():
             "Question?",
             [retrieved("paper.pdf", "doc-1", 1, 0, "Text.")],
         )
+
+
+def test_malformed_and_out_of_range_citations_are_removed():
+    client = FakeLLMClient(
+        "Valid [S1]; zero [S0]; unknown [S99]; "
+        "malformed [Sx]; lowercase [s1]; whitespace [S 1]."
+    )
+    service = AnswerService(llm_client=client)
+
+    result = service.generate_answer(
+        "Question?",
+        [retrieved("paper.pdf", "doc-1", 1, 0, "Supported text.")],
+    )
+
+    assert result["answer"] == (
+        "Valid [S1]; zero ; unknown ; malformed ; lowercase ; whitespace ."
+    )
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1"]
+
+
+def test_unterminated_citation_suffix_is_removed():
+    client = FakeLLMClient("Supported [S1], but unfinished [S")
+    service = AnswerService(llm_client=client)
+
+    result = service.generate_answer(
+ "Question?",
+        [retrieved("paper.pdf", "doc-1", 1, 0, "Supported text.")],
+    )
+
+    assert result["answer"] == "Supported [S1], but unfinished "
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1"]
+
+
+def test_ordinary_bracketed_text_is_preserved():
+    client = FakeLLMClient(
+        "Details in [Section 2] and [Summary] [Important Note] [Source 1] "
+        "[Step 1] [See S1] [S-curve] [S&P 500] [SQL] are backed by [S1] and [S2]."
+    )
+    service = AnswerService(passage_count=2, llm_client=client)
+
+    result = service.generate_answer(
+        "Question?",
+        [
+            retrieved("first.pdf", "doc-a", 1, 0, "First."),
+            retrieved("second.pdf", "doc-b", 2, 1, "Second."),
+        ],
+    )
+
+    assert result["answer"] == (
+        "Details in [Section 2] and [Summary] [Important Note] [Source 1] "
+        "[Step 1] [See S1] [S-curve] [S&P 500] [SQL] are backed by [S1] and [S2]."
+    )
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1", "S2"]
+
+
+def test_ordinary_text_preserved_while_invalid_and_unknown_citations_removed():
+    client = FakeLLMClient(
+        "See [Section 2] [Summary] [Important Note]: valid [S1] [S2]; "
+        "unknown [S99]; zero [S0] [S01]; negative [S-1]; bare [S]; "
+        "malformed [Sx] [S1a] [S?]; lowercase [s1]; whitespace [S 1] [S1 ]."
+    )
+    service = AnswerService(passage_count=2, llm_client=client)
+
+    result = service.generate_answer(
+        "Question?",
+        [
+            retrieved("first.pdf", "doc-a", 1, 0, "First."),
+            retrieved("second.pdf", "doc-b", 2, 1, "Second."),
+        ],
+    )
+
+    assert result["answer"] == (
+        "See [Section 2] [Summary] [Important Note]: valid [S1] [S2]; "
+        "unknown ; zero  ; negative ; bare ; "
+        "malformed   ; lowercase ; whitespace  ."
+    )
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1", "S2"]
+
+
+@pytest.mark.parametrize(
+    "composite",
+    [
+        "[S1, S2]",
+        "[S1,S2]",
+        "[S1, S2, S3]",
+        "[S1; S2]",
+        "[S1-S2]",
+        "[S1\u2013S2]",
+        "[S1/S2]",
+        "[S1 S2]",
+        "[S1, 2]",
+        "[S1-2]",
+        "[S1, Sx]",
+        "[S 1, S 2]",
+        "[S1, s2]",
+    ],
+)
+def test_composite_malformed_citations_are_removed(composite):
+    client = FakeLLMClient(
+        f"Supported [S1] in [Section 2] and composite {composite}."
+    )
+    service = AnswerService(passage_count=2, llm_client=client)
+
+    result = service.generate_answer(
+        "Question?",
+        [
+            retrieved("first.pdf", "doc-a", 1, 0, "First."),
+            retrieved("second.pdf", "doc-b", 2, 1, "Second."),
+        ],
+    )
+
+    assert result["answer"] == "Supported [S1] in [Section 2] and composite ."
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1"]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected_suffix"),
+    [
+        ("[S", ""),
+        ("[S1", ""),
+        ("[S0", ""),
+        ("[S99", ""),
+        ("[s1", ""),
+        ("[S 1", ""),
+        ("[Sx", ""),
+        ("[S1,", ""),
+        ("[S1, ", ""),
+        ("[S1, S", ""),
+        ("[S1, S2", ""),
+        ("[S1, S2,", ""),
+        ("[Section 2", "[Section 2"),
+        ("[Summary", "[Summary"),
+        ("[Important Note", "[Important Note"),
+    ],
+)
+def test_unterminated_citation_suffixes_and_ordinary_bracketed_text(
+    suffix,
+    expected_suffix,
+):
+    client = FakeLLMClient(f"Supported [S1], trailing {suffix}")
+    service = AnswerService(llm_client=client)
+
+    result = service.generate_answer(
+        "Question?",
+        [retrieved("paper.pdf", "doc-1", 1, 0, "Supported text.")],
+    )
+
+    assert result["answer"] == f"Supported [S1], trailing {expected_suffix}"
+    assert [citation["source_id"] for citation in result["citations"]] == ["S1"]

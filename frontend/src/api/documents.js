@@ -88,6 +88,51 @@ export async function deleteDocument(documentId) {
   })
 }
 
+export function getDocumentFileUrl(documentId, { download = false } = {}) {
+  const base = `${API_BASE}/documents/${encodeURIComponent(documentId)}/file`
+  return download ? `${base}?download=true` : base
+}
+
+export async function fetchDocumentPdfBlob(documentId, { signal } = {}) {
+  const url = getDocumentFileUrl(documentId)
+  let response
+
+  try {
+    response = await fetch(url, { method: 'GET', signal })
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw error
+    }
+    throw new ApiError(
+      'Unable to reach the backend server to load this PDF.',
+      0,
+    )
+  }
+
+  if (!response.ok) {
+    let data = null
+    const contentType = response.headers.get('content-type') || ''
+    if (contentType.includes('application/json')) {
+      try {
+        data = await response.json()
+      } catch {
+        data = null
+      }
+    }
+    throw new ApiError(
+      extractErrorMessage(data, `Unable to load PDF (status ${response.status}).`),
+      response.status,
+    )
+  }
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase()
+  if (!contentType.includes('application/pdf')) {
+    throw new ApiError('Server did not return a PDF document.', 415)
+  }
+
+  return response.blob()
+}
+
 export async function fetchStartupStatus({ signal } = {}) {
   const data = await requestJson('/startup-status', {
     method: 'GET',

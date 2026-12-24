@@ -29,7 +29,50 @@ class AnswerService:
 
     @staticmethod
     def _parse_citations(answer: str) -> list[str]:
-        return [f"S{number}" for number in re.findall(r"\[S([1-9]\d*)\]", answer)]
+        source_ids: list[str] = []
+        seen: set[str] = set()
+        for number in re.findall(r"\[S([1-9]\d*)\]", answer):
+            source_id = f"S{number}"
+            if source_id not in seen:
+                source_ids.append(source_id)
+                seen.add(source_id)
+        return source_ids
+
+    @staticmethod
+    def _sanitize_citations(answer: str, registry: Mapping[str, Any]) -> str:
+        """Remove unknown, zero, malformed, and incomplete citation tokens."""
+
+        def replace_citation(match: re.Match[str]) -> str:
+            token = match.group(0)
+            valid = re.fullmatch(r"\[S([1-9]\d*)\]", token)
+            if valid and f"S{valid.group(1)}" in registry:
+                return token
+            return ""
+
+        citation_id = r"[Ss][ \t]*[-+]?\d+[A-Za-z]?"
+        composite_body = (
+            rf"{citation_id}"
+            r"(?:"
+            r"[ \t]*[,;/\-\u2013\u2014][ \t]*"
+            r"(?:[Ss][ \t]*(?:[-+]?\d+[A-Za-z]?|[A-Za-z])?|[-+]?\d+[A-Za-z]?)"
+            r"|"
+            r"[ \t]+(?:[Ss][ \t]*[-+]?\d+[A-Za-z]?|[-+]?\d+[A-Za-z]?)"
+            r")+"
+        )
+        single_body = r"[Ss][ \t]*(?:[-+]?\d+[A-Za-z]?|[A-Za-z]|[^\w\s\]\r\n])?"
+        citation_body = rf"(?:{composite_body}|{single_body})"
+
+        # Match only citation-shaped tokens (including composite forms like
+        # [S1, S2]) so ordinary text like [Section 2] or [Summary] is preserved.
+        sanitized = re.sub(rf"\[{citation_body}[ \t]*\]", replace_citation, answer)
+
+        # Remove an unterminated citation-like suffix rather than echoing it.
+        sanitized = re.sub(
+            rf"\[{citation_body}[ \t]*(?:[,;/\-\u2013\u2014][ \t]*)?(?=$)",
+            "",
+            sanitized,
+        )
+        return sanitized
 
     @staticmethod
     def _validate_question(question: str) -> None:
@@ -219,6 +262,7 @@ class AnswerService:
             raise ValueError("A callable LLM client is required.")
 
         model_answer = self.llm_client.generate(prompt)
+
         if not isinstance(model_answer, str):
             raise TypeError("LLM client generate() must return a string.")
 
@@ -235,15 +279,7 @@ class AnswerService:
                 "citations": [],
             }
 
-        def remove_unknown_citation(match: re.Match[str]) -> str:
-            source_id = f"S{match.group(1)}"
-            return "" if source_id not in registry else match.group(0)
-
-        preserved_answer = re.sub(
-            r"\[S([1-9]\d*)\]",
-            remove_unknown_citation,
-            model_answer,
-        )
+        preserved_answer = self._sanitize_citations(model_answer, registry)
 
         citations = []
         for source_id in cited_ids:

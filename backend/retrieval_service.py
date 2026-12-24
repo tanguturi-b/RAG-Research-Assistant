@@ -1,6 +1,7 @@
 
 import math
 from numbers import Real
+from threading import RLock
 
 
 from backend.bm25_search import BM25Search
@@ -27,6 +28,7 @@ class RetrievalService:
     """Coordinate semantic, keyword, and hybrid retrieval."""
 
     def __init__(self, vector_store, embedding_function, reranker=None):
+        self.lock = RLock()
         self.vector_store = vector_store
         self.semantic_retriever = SemanticRetriever(
             vector_store,
@@ -43,15 +45,18 @@ class RetrievalService:
 
     def refresh(self):
         """Rebuild BM25 using all currently indexed chunks."""
-
-        self.keyword_retriever = BM25Search(
-            self.vector_store.chunks
-        )
-
-        self.hybrid_retriever = HybridSearch(
-            self.semantic_retriever,
-            self.keyword_retriever
-        )
+        with self.lock:
+            store_lock = getattr(self.vector_store, "lock", None)
+            if store_lock is None:
+                chunks = list(self.vector_store.chunks)
+            else:
+                with store_lock:
+                    chunks = list(self.vector_store.chunks)
+            self.keyword_retriever = BM25Search(chunks)
+            self.hybrid_retriever = HybridSearch(
+                self.semantic_retriever,
+                self.keyword_retriever
+            )
 
     def search(self, query, top_k=5, candidate_k=None):
         """Run hybrid retrieval and return fused results."""
@@ -68,11 +73,12 @@ class RetrievalService:
         if candidate_k <= 0:
             raise ValueError("candidate_k must be greater than zero.")
 
-        return self.hybrid_retriever.search(
-            query,
-            top_k=top_k,
-            candidate_k=candidate_k
-        )
+        with self.lock:
+            return self.hybrid_retriever.search(
+                query,
+                top_k=top_k,
+                candidate_k=candidate_k
+            )
 
     def reranked_search(
         self,
@@ -106,10 +112,11 @@ class RetrievalService:
         if not callable(getattr(self.reranker, "rerank", None)):
             raise ValueError("The configured reranker must provide a callable rerank method.")
 
-        candidates = self.hybrid_retriever.get_fused_candidates(
-            query,
-            candidate_k,
-        )
+        with self.lock:
+            candidates = self.hybrid_retriever.get_fused_candidates(
+                query,
+                candidate_k,
+            )
 
         unique_candidates = []
         seen = set()

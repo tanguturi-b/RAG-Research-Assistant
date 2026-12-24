@@ -251,3 +251,70 @@ def test_malformed_candidates_rejected(candidates, tokenizer):
 
     with pytest.raises((TypeError, ValueError)):
         reranker.rerank("query", candidates)
+
+
+def test_rerank_serializes_concurrent_inference(tokenizer):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    state_lock = threading.Lock()
+    active_tokenizer = 0
+    max_tokenizer = 0
+    active_session = 0
+    max_session = 0
+
+    class SlowTokenizer:
+        def enable_truncation(self, max_length):
+            pass
+
+        def enable_padding(self, length=None):
+            pass
+
+        def encode_batch(self, pairs):
+            nonlocal active_tokenizer, max_tokenizer
+            with state_lock:
+                active_tokenizer += 1
+                max_tokenizer = max(max_tokenizer, active_tokenizer)
+            try:
+                time.sleep(0.02)
+
+                class Enc:
+                    ids = [101, 102]
+                    attention_mask = [1, 1]
+                    type_ids = [0, 0]
+
+                return [Enc() for _ in pairs]
+            finally:
+                with state_lock:
+                    active_tokenizer -= 1
+
+    class SlowSession(MockSession):
+        def __init__(self):
+            super().__init__([])
+
+        def run(self, output_names, feeds):
+            nonlocal active_session, max_session
+            batch_size = feeds["input_ids"].shape[0]
+            with state_lock:
+                active_session += 1
+                max_session = max(max_session, active_session)
+            try:
+                time.sleep(0.02)
+                return [np.ones((batch_size, 1), dtype=np.float32)]
+            finally:
+                with state_lock:
+                    active_session -= 1
+
+    reranker = Reranker(session=SlowSession(), tokenizer=SlowTokenizer())
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(reranker.rerank, f"q-{i}", [candidate(f"p-{i}")])
+            for i in range(4)
+        ]
+        results = [future.result() for future in futures]
+
+    assert all(len(res) == 1 for res in results)
+    assert max_tokenizer == 1
+    assert max_session == 1

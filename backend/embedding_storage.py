@@ -12,11 +12,12 @@ from typing import Any, Sequence
 import numpy as np
 
 from backend.database import DATABASE_PATH
+from backend.config import EMBEDDING_ROOT
 from backend.document_manager import get_chunks_for_document
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_EMBEDDING_ROOT = PROJECT_ROOT / "data" / "embeddings"
+DEFAULT_EMBEDDING_ROOT = EMBEDDING_ROOT
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_DIMENSION = 384
 FORMAT_VERSION = 1
