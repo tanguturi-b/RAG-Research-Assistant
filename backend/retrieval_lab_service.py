@@ -8,6 +8,7 @@ tokenizer inference with explicit leaf locks.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
@@ -21,7 +22,12 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from backend.bm25_search import BM25Search
-from backend.config import DATA_DIR
+from backend.config import (
+    DATA_DIR,
+    DEFAULT_CANDIDATE_K as CONFIG_DEFAULT_CANDIDATE_K,
+    EMBEDDING_BATCH_SIZE as CONFIG_EMBEDDING_BATCH_SIZE,
+    RERANKER_BATCH_SIZE as CONFIG_RERANKER_BATCH_SIZE,
+)
 from backend.hybrid_search import HybridSearch
 from backend.retrieval_service import RetrievalService
 from backend.vector_store import VectorStore
@@ -31,10 +37,13 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_TOP_K = 5
-DEFAULT_CANDIDATE_K = 20
-DEFAULT_RERANKER_BATCH_SIZE = 8
+DEFAULT_CANDIDATE_K = CONFIG_DEFAULT_CANDIDATE_K
+DEFAULT_RERANKER_BATCH_SIZE = CONFIG_RERANKER_BATCH_SIZE
 DEFAULT_RRF_K = 60
-DEFAULT_BENCHMARK_EMBED_BATCH_SIZE = 32
+DEFAULT_BENCHMARK_EMBED_BATCH_SIZE = CONFIG_EMBEDDING_BATCH_SIZE
+
+_BENCHMARK_REPORTS_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+_BENCHMARK_REPORTS_CACHE_LOCK = RLock()
 
 METHOD_ORDER = ("bm25", "semantic", "hybrid_rrf", "reranked")
 
@@ -506,10 +515,34 @@ def _load_questions_and_relevance(
     return questions, relevance_by_id, relevance_warning
 
 
-def load_benchmark_reports(data_dir: str | Path = DATA_DIR) -> dict[str, Any]:
-    """Load precomputed benchmark reports read-only with safe chunk hydration."""
+def _benchmark_files_signature(root: Path) -> tuple[Any, ...]:
+    names = [
+        "benchmark_questions.json",
+        "benchmark_relevance.json",
+        "benchmark_chunks.jsonl",
+        *(spec[0] for spec in BENCHMARK_REPORT_SPECS.values()),
+    ]
+    signature = []
+    for name in names:
+        path = root / name
+        try:
+            stat = path.stat()
+            signature.append((name, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            signature.append((name, None, None))
+    return tuple(signature)
 
-    root = Path(data_dir)
+
+def load_benchmark_reports(data_dir: str | Path = DATA_DIR) -> dict[str, Any]:
+    """Load precomputed benchmark reports read-only with mtime-keyed caching."""
+
+    root = Path(data_dir).resolve()
+    signature = _benchmark_files_signature(root)
+    with _BENCHMARK_REPORTS_CACHE_LOCK:
+        cached = _BENCHMARK_REPORTS_CACHE.get(root)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+
     questions, relevance_by_id, relevance_warning = _load_questions_and_relevance(root)
     chunk_lookup, chunk_count, chunk_warning = _build_benchmark_chunk_lookup(root)
 
@@ -562,7 +595,7 @@ def load_benchmark_reports(data_dir: str | Path = DATA_DIR) -> dict[str, Any]:
             "data": data,
         }
 
-    return {
+    result = {
         "questions": questions,
         "relevance_by_id": relevance_by_id,
         "chunk_lookup": chunk_lookup,
@@ -571,6 +604,9 @@ def load_benchmark_reports(data_dir: str | Path = DATA_DIR) -> dict[str, Any]:
         "reports": reports,
         "warnings": warnings,
     }
+    with _BENCHMARK_REPORTS_CACHE_LOCK:
+        _BENCHMARK_REPORTS_CACHE[root] = (signature, result)
+    return result
 
 
 def _null_secondary_scores() -> dict[str, float | None]:
@@ -731,18 +767,24 @@ class RetrievalLabService:
                 batch_texts = [chunk["text"] for chunk in chunks[start : start + batch_size]]
                 embedding_batches.append(self._embed_texts(embed_fn, batch_texts))
 
-            matrix = np.vstack(embedding_batches)
+            matrix = np.concatenate(embedding_batches, axis=0)
+            embedding_batches.clear()
+            del embedding_batches
+
             vector_store = VectorStore(dimension=int(matrix.shape[1]))
-            vector_store.add_chunks([dict(chunk) for chunk in chunks], matrix)
+            vector_store.add_chunks(chunks, matrix)
+            del matrix
 
             # Build isolated BM25 & HybridService wrapper that never touches live state.
-            keyword_retriever = BM25Search(list(vector_store.chunks))
+            keyword_retriever = BM25Search(vector_store.chunks)
             service = RetrievalService(vector_store, embed_fn, reranker=None)
             service.keyword_retriever = keyword_retriever
             service.hybrid_retriever = HybridSearch(
                 service.semantic_retriever,
                 keyword_retriever,
             )
+
+            gc.collect()
 
             self._benchmark_state = {
                 "vector_store": vector_store,
@@ -1051,8 +1093,8 @@ class RetrievalLabService:
             reranker_inputs = [
                 {
                     "score": candidate["score"],
-                    "chunk": dict(candidate["chunk"]),
-                    "retriever_ranks": dict(candidate.get("retriever_ranks", {})),
+                    "chunk": candidate["chunk"],
+                    "retriever_ranks": candidate.get("retriever_ranks", {}),
                     "bm25_score": candidate.get("bm25_score"),
                     "semantic_score": candidate.get("semantic_score"),
                 }

@@ -52,21 +52,33 @@ class OllamaClient:
         self.timeout = timeout
         self._opener = opener or urllib.request
 
-    def generate(self, prompt: str) -> str:
+    def generate(
+        self,
+        prompt: str,
+        *,
+        response_format: str | dict[str, Any] | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> str:
         if not isinstance(prompt, str):
             raise TypeError("prompt must be a string.")
         if not prompt.strip():
             raise ValueError("prompt must be non-empty.")
 
-        payload = {
+        merged_options: dict[str, Any] = {
+            "temperature": 0.1,
+            "seed": 42,
+        }
+        if isinstance(options, dict):
+            merged_options.update(options)
+
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
-            "options": {
-                "temperature": 0.1,
-                "seed": 42,
-            },
+            "options": merged_options,
         }
+        if response_format is not None:
+            payload["format"] = response_format
         request = urllib.request.Request(
             f"{self.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),

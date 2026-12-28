@@ -194,3 +194,13 @@ export function RefreshIcon({ size = 14 }) {
     </svg>
   )
 }
+
+export function CompareIcon({ size = 17 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <rect x="2.5" y="3" width="6.5" height="14" rx="1.6" stroke="currentColor" strokeWidth="1.6" />
+      <rect x="11" y="3" width="6.5" height="14" rx="1.6" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M4.8 7h2M4.8 10h2M13.3 7h2M13.3 10h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  )
+}

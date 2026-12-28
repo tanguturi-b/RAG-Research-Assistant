@@ -157,21 +157,29 @@ export function useDocuments() {
           },
         })
 
-        if (result?.document_id) {
-          registerPreviewFile(result.document_id, file)
+        if (result?.duplicate) {
+          setUploadSuccess(
+            result.message ||
+              `Identical PDF already exists in your Knowledge Base as "${result.filename}". No duplicate copy was created.`,
+          )
+        } else {
+          if (result?.document_id) {
+            registerPreviewFile(result.document_id, file)
+          }
+          setUploadSuccess(
+            `Uploaded "${result.filename}" (${result.total_pages} pages, ${result.total_chunks} chunks indexed).`,
+          )
         }
-
-        setUploadSuccess(
-          `Uploaded "${result.filename}" (${result.total_pages} pages, ${result.total_chunks} chunks indexed).`,
-        )
         await refreshDocuments({ silent: true })
         setLoadError(null)
+        return result
       } catch (error) {
         setUploadError(error.message || 'PDF upload failed.')
         // Backend registers failed PDFs in SQLite; refresh when server responded.
         if (error?.status >= 400) {
           await refreshDocuments({ silent: true })
         }
+        return null
       } finally {
         setUploading(false)
         setUploadProgress(0)

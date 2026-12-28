@@ -10,7 +10,7 @@ function isPdfFilename(filename) {
   return typeof filename === 'string' && filename.toLowerCase().endsWith('.pdf')
 }
 
-function DocumentPreviewModal({ doc, previewUrl, onClose }) {
+function DocumentPreviewModal({ doc, previewUrl, initialPage = null, onClose }) {
   const [viewerError, setViewerError] = useState(false)
   const [fetchedUrl, setFetchedUrl] = useState(null)
   const [loadingPdf, setLoadingPdf] = useState(false)
@@ -176,7 +176,10 @@ function DocumentPreviewModal({ doc, previewUrl, onClose }) {
             </div>
           ) : canEmbedPdf ? (
             <iframe
-              src={`${activeUrl}#toolbar=1&navpanes=0`}
+              key={`${doc.id}-${initialPage || 'start'}`}
+              src={`${activeUrl}#${
+                initialPage && initialPage > 0 ? `page=${initialPage}&` : ''
+              }toolbar=1&navpanes=0`}
               title={`PDF preview of ${doc.filename}`}
               className="wv-pdf-iframe"
               onError={() => setViewerError(true)}

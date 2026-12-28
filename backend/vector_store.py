@@ -23,11 +23,10 @@ class VectorStore:
             if len(embeddings) == 0:
                 return
 
-            self.embeddings = (
-                embeddings.copy()
-                if len(self.embeddings) == 0
-                else np.vstack((self.embeddings, embeddings))
-            )
+            if len(self.embeddings) == 0:
+                self.embeddings = np.ascontiguousarray(embeddings, dtype=np.float32)
+            else:
+                self.embeddings = np.vstack((self.embeddings, embeddings))
             self.chunks.extend(chunks)
 
     def search(self, query_embedding, top_k=5):
@@ -40,12 +39,12 @@ class VectorStore:
 
             query_embedding = np.asarray(
                 query_embedding, dtype=np.float32
-            ).reshape(1, -1)
+            ).reshape(-1)
 
-            if query_embedding.shape[1] != self.dimension:
+            if query_embedding.shape[0] != self.dimension:
                 raise ValueError("Query embedding dimension is incorrect.")
 
-            scores = (self.embeddings @ query_embedding[0]).astype(np.float32)
+            scores = self.embeddings @ query_embedding
             indices = np.arange(len(self.chunks))
             ranked_indices = np.lexsort((indices, -scores))[: min(top_k, len(self.chunks))]
 

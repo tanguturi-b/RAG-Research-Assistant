@@ -163,11 +163,11 @@ def test_answer_uses_reranked_search_when_configured(isolated_main_state):
         )
 
     assert response.status_code == 200
-    assert retrieval_service.reranked_calls == [("What is DPR?", 3, 30)]
+    assert retrieval_service.reranked_calls == [("What is DPR?", 3, 20)]
     assert answer_service.calls[0][1] == retrieval_service.results
 
 
-def test_answer_requests_at_least_30_reranker_candidates(
+def test_answer_requests_at_least_default_candidate_k(
     isolated_main_state,
 ):
     vector_store, retrieval_service, _ = isolated_main_state
@@ -185,7 +185,7 @@ def test_answer_requests_at_least_30_reranker_candidates(
 
     assert response.status_code == 200
     assert retrieval_service.reranked_calls == [
-        ("What are reflection tokens?", 5, 30)
+        ("What are reflection tokens?", 5, main_module.DEFAULT_CANDIDATE_K)
     ]
 
 
@@ -284,6 +284,11 @@ def test_upload_persists_chunks_embeddings_and_completes(
     )
     monkeypatch.setattr(
         main_module,
+        "get_document_by_content_hash",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        main_module,
         "extract_text",
         lambda path: [{"page_number": 1, "text": "Page text"}],
     )
@@ -379,6 +384,11 @@ def test_upload_persistence_failure_does_not_complete(
         main_module,
         "register_document",
         lambda **kwargs: None,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "get_document_by_content_hash",
+        lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
         main_module,

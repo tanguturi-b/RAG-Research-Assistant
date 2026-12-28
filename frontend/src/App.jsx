@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar.jsx'
 import KnowledgeBasePanel from './components/KnowledgeBasePanel.jsx'
 import AssistantPanel from './components/AssistantPanel.jsx'
 import RetrievalLabPanel from './components/RetrievalLabPanel.jsx'
+import PaperComparisonPanel from './components/PaperComparisonPanel.jsx'
 import HomeView from './components/HomeView.jsx'
 import SettingsView from './components/SettingsView.jsx'
 import DocumentPreviewModal from './components/DocumentPreviewModal.jsx'
@@ -16,6 +17,12 @@ function App() {
   const [activeView, setActiveView] = useState('documents')
   const [mobilePanel, setMobilePanel] = useState('documents')
   const [previewDoc, setPreviewDoc] = useState(null)
+  const [previewPage, setPreviewPage] = useState(null)
+
+  const handleOpenPreview = useCallback((doc, page = null) => {
+    setPreviewDoc(doc)
+    setPreviewPage(typeof page === 'number' && page > 0 ? page : null)
+  }, [])
 
   const [labStatus, setLabStatus] = useState(null)
   const [labStatusLoading, setLabStatusLoading] = useState(false)
@@ -176,6 +183,15 @@ function App() {
           <button
             type="button"
             role="tab"
+            aria-selected={activeView === 'compare'}
+            className={`mobile-tab-btn${activeView === 'compare' ? ' is-active' : ''}`}
+            onClick={() => handleSelectView('compare')}
+          >
+            Compare
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeView === 'lab'}
             className={`mobile-tab-btn${activeView === 'lab' ? ' is-active' : ''}`}
             onClick={() => handleSelectView('lab')}
@@ -212,7 +228,7 @@ function App() {
           labStatusError={labStatusError}
           onRefreshAll={handleRefreshHome}
           onNavigate={handleSelectView}
-          onPreviewDocument={setPreviewDoc}
+          onPreviewDocument={handleOpenPreview}
         />
       ) : null}
 
@@ -233,7 +249,7 @@ function App() {
         deleteError={deleteError}
         onDelete={handleDelete}
         onClearDeleteError={clearDeleteError}
-        onPreviewDocument={setPreviewDoc}
+        onPreviewDocument={handleOpenPreview}
         hiddenOnMobile={!showKbOnMobile}
       />
 
@@ -246,6 +262,18 @@ function App() {
         onClearError={clearAssistantError}
         hiddenOnMobile={!showAssistantOnMobile}
       />
+
+      {activeView === 'compare' ? (
+        <PaperComparisonPanel
+          documents={documents}
+          uploading={uploading}
+          uploadProgress={uploadProgress}
+          uploadPhase={uploadPhase}
+          uploadError={uploadError}
+          onUpload={handleUpload}
+          onPreviewDocument={handleOpenPreview}
+        />
+      ) : null}
 
       {activeView === 'lab' ? (
         <RetrievalLabPanel hiddenOnMobile={activeView !== 'lab'} />
@@ -264,7 +292,11 @@ function App() {
       <DocumentPreviewModal
         doc={previewDoc}
         previewUrl={previewDoc ? previewUrls[previewDoc.id] || null : null}
-        onClose={() => setPreviewDoc(null)}
+        initialPage={previewPage}
+        onClose={() => {
+          setPreviewDoc(null)
+          setPreviewPage(null)
+        }}
       />
     </div>
   )

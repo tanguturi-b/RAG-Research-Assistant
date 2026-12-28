@@ -1,5 +1,6 @@
 import {
   CloseIcon,
+  CompareIcon,
   DocumentIcon,
   FlaskIcon,
   HomeIcon,
@@ -13,6 +14,7 @@ import '../styles/sidebar.css'
 const NAV_ITEMS = [
   { id: 'home', label: 'Home', icon: HomeIcon },
   { id: 'documents', label: 'My Documents', icon: DocumentIcon },
+  { id: 'compare', label: 'Research Paper Comparison', icon: CompareIcon },
   { id: 'lab', label: 'Retrieval Lab', icon: FlaskIcon },
   { id: 'assistant', label: 'Research Assistant', icon: SparkleIcon },
 ]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 from pathlib import Path
@@ -12,7 +11,14 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
-from backend.config import RERANKER_MODEL_DIR
+from backend.config import (
+    ONNX_ENABLE_MEM_ARENA,
+    ONNX_ENABLE_MEM_PATTERN,
+    ONNX_INTER_OP_THREADS,
+    ONNX_INTRA_OP_THREADS,
+    RERANKER_BATCH_SIZE,
+    RERANKER_MODEL_DIR,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -43,8 +49,14 @@ class Reranker:
         if session is None:
             if not model_path.is_file():
                 raise FileNotFoundError(f"ONNX model file not found: {model_path}")
+            session_options = ort.SessionOptions()
+            session_options.intra_op_num_threads = ONNX_INTRA_OP_THREADS
+            session_options.inter_op_num_threads = ONNX_INTER_OP_THREADS
+            session_options.enable_cpu_mem_arena = ONNX_ENABLE_MEM_ARENA
+            session_options.enable_mem_pattern = ONNX_ENABLE_MEM_PATTERN
             self.session = ort.InferenceSession(
                 str(model_path),
+                sess_options=session_options,
                 providers=["CPUExecutionProvider"],
             )
         else:
@@ -129,7 +141,7 @@ class Reranker:
         query: str,
         candidates: Sequence[Mapping[str, Any]],
         top_k: int | None = None,
-        batch_size: int = 8,
+        batch_size: int = RERANKER_BATCH_SIZE,
     ) -> list[dict[str, Any]]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string.")
@@ -194,7 +206,11 @@ class Reranker:
                 raise ValueError("ONNX reranker returned non-finite logits.")
 
             for offset, (candidate, score) in enumerate(zip(batch, logits)):
-                reranked = copy.deepcopy(dict(candidate))
+                # Shallow copy wrapper + nested chunk/ranks dicts instead of deepcopy.
+                reranked = dict(candidate)
+                reranked["chunk"] = dict(candidate["chunk"])
+                if isinstance(candidate.get("retriever_ranks"), Mapping):
+                    reranked["retriever_ranks"] = dict(candidate["retriever_ranks"])
                 reranked["reranker_score"] = float(score)
                 scored.append((batch_start + offset, reranked))
 

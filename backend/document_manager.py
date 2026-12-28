@@ -1,5 +1,6 @@
 
 import hashlib
+from pathlib import Path, PureWindowsPath
 
 from datetime import datetime, timezone
 
@@ -10,16 +11,39 @@ from backend.database import (
 )
 
 
+def compute_file_sha256(file_path, chunk_size: int = 65536) -> str:
+    """Stream a file in fixed-size chunks and return its lowercase SHA-256 hex digest."""
+    hasher = hashlib.sha256()
+    with Path(file_path).open("rb") as source:
+        while True:
+            chunk = source.read(chunk_size)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _normalize_content_hash(content_hash):
+    if content_hash is None:
+        return None
+    if not isinstance(content_hash, str):
+        raise ValueError("content_hash must be a string or None.")
+    normalized = content_hash.strip().lower()
+    return normalized or None
+
+
 def register_document(
     document_id,
     filename,
     stored_filename,
     status="processing",
-    db_path=DATABASE_PATH
+    db_path=DATABASE_PATH,
+    content_hash=None,
 ):
     """Register a newly uploaded document."""
 
     uploaded_at = datetime.now(timezone.utc).isoformat()
+    normalized_hash = _normalize_content_hash(content_hash)
 
     with get_connection(db_path) as connection:
         connection.execute(
@@ -29,20 +53,149 @@ def register_document(
                 filename,
                 stored_filename,
                 status,
-                uploaded_at
+                uploaded_at,
+                content_hash
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 document_id,
                 filename,
                 stored_filename,
                 status,
-                uploaded_at
+                uploaded_at,
+                normalized_hash,
             )
         )
 
     return get_document(document_id, db_path)
+
+
+def get_document_by_content_hash(
+    content_hash,
+    *,
+    status="completed",
+    db_path=DATABASE_PATH,
+):
+    """Return the earliest matching document for a SHA-256 content hash, if any."""
+    normalized_hash = _normalize_content_hash(content_hash)
+    if not normalized_hash:
+        return None
+
+    with get_connection(db_path) as connection:
+        if status is None:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM documents
+                WHERE content_hash = ?
+                ORDER BY uploaded_at ASC, document_id ASC
+                LIMIT 1
+                """,
+                (normalized_hash,),
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT *
+                FROM documents
+                WHERE content_hash = ? AND status = ?
+                ORDER BY uploaded_at ASC, document_id ASC
+                LIMIT 1
+                """,
+                (normalized_hash, status),
+            ).fetchone()
+
+    return dict(row) if row else None
+
+
+def update_document_content_hash(
+    document_id,
+    content_hash,
+    db_path=DATABASE_PATH,
+):
+    """Store or update a document's SHA-256 content hash."""
+    normalized_hash = _normalize_content_hash(content_hash)
+    if not normalized_hash:
+        raise ValueError("content_hash must be a non-empty string.")
+
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            """
+            UPDATE documents
+            SET content_hash = ?
+            WHERE document_id = ?
+            """,
+            (normalized_hash, document_id),
+        )
+    return cursor.rowcount == 1
+
+
+def find_duplicate_document_groups(db_path=DATABASE_PATH):
+    """Read-only report of groups sharing identical non-empty SHA-256 hashes."""
+    with get_connection(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT document_id, filename, status, uploaded_at, content_hash
+            FROM documents
+            WHERE content_hash IS NOT NULL AND TRIM(content_hash) != ''
+            ORDER BY uploaded_at ASC, document_id ASC
+            """
+        ).fetchall()
+
+    grouped = {}
+    for row in rows:
+        digest = row["content_hash"].strip().lower()
+        grouped.setdefault(digest, []).append(dict(row))
+
+    return [
+        {
+            "content_hash": digest,
+            "count": len(items),
+            "document_ids": [item["document_id"] for item in items],
+            "filenames": [item["filename"] for item in items],
+        }
+        for digest, items in grouped.items()
+        if len(items) > 1
+    ]
+
+
+def backfill_document_hashes(upload_root, db_path=DATABASE_PATH):
+    """Non-destructively backfill SHA-256 hashes for existing documents missing them."""
+    root = Path(upload_root).resolve()
+    documents = list_documents(db_path)
+    updated = 0
+    skipped_missing = 0
+    already_present = 0
+
+    for doc in documents:
+        if doc.get("content_hash"):
+            already_present += 1
+            continue
+        stored_filename = doc.get("stored_filename")
+        if (
+            not isinstance(stored_filename, str)
+            or not stored_filename
+            or "/" in stored_filename
+            or "\\" in stored_filename
+            or PureWindowsPath(stored_filename).name != stored_filename
+        ):
+            skipped_missing += 1
+            continue
+        file_path = (root / stored_filename).resolve()
+        if file_path.parent != root or not file_path.is_file():
+            skipped_missing += 1
+            continue
+        digest = compute_file_sha256(file_path)
+        if update_document_content_hash(doc["document_id"], digest, db_path=db_path):
+            updated += 1
+
+    return {
+        "updated": updated,
+        "already_present": already_present,
+        "skipped_missing": skipped_missing,
+        "duplicate_groups": find_duplicate_document_groups(db_path=db_path),
+    }
 
 
 def get_document(document_id, db_path=DATABASE_PATH):

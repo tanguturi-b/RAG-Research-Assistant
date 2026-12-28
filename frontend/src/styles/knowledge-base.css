@@ -881,3 +881,24 @@
     display: contents;
   }
 }
+
+.doc-dup-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.doc-dup-badge.is-duplicate {
+  background-color: var(--status-processing-bg);
+  color: var(--status-processing-text);
+}
+
+.doc-dup-badge.is-distinct {
+  background-color: var(--blue-soft);
+  color: var(--blue);
+}

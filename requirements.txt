@@ -1,0 +1,11 @@
+# Minimal production dependencies for Research Intelligence Assistant backend.
+# Verified against imports in backend/*.py (excludes dev/test, PyTorch, Transformers,
+# Sentence-Transformers, FAISS, Optimum, scikit-learn, SciPy, and PyMuPDF).
+fastapi==0.168.3
+uvicorn==0.58.0
+pydantic==2.14.4
+python-multipart==0.0.37
+pypdf==7.4.2
+numpy==2.5.5
+onnxruntime==1.32.0
+tokenizers==0.22.2

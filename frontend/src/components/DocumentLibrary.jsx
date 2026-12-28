@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+import { annotateDocuments } from '../utils/documentFormatters.js'
 import {
   ChevronDownIcon,
   DocumentIcon,
@@ -19,6 +21,11 @@ function DocumentLibrary({
   onRequestDelete,
   onPreviewDocument,
 }) {
+  const annotatedDocs = useMemo(
+    () => annotateDocuments(documents),
+    [documents],
+  )
+
   if (loading) {
     return (
       <div className="doc-state-box" role="status" aria-live="polite">
@@ -52,7 +59,7 @@ function DocumentLibrary({
         <span className="doc-table-head-align-right">Actions</span>
       </div>
 
-      {documents.map((doc) => {
+      {annotatedDocs.map((doc) => {
         const isProcessing = doc.rawStatus === 'processing'
         const isFailed = doc.rawStatus === 'failed'
         const isDeleting = deletingId === doc.id
@@ -74,7 +81,23 @@ function DocumentLibrary({
                 </span>
                 <span className="doc-meta-sub">
                   {doc.pages} pages &middot; {doc.added}
+                  {doc.displayDiscriminator ? ` · ${doc.displayDiscriminator}` : ''}
                 </span>
+                {doc.isContentDuplicate ? (
+                  <span
+                    className="doc-dup-badge is-duplicate"
+                    title={`Identical PDF content (SHA-256: ${doc.contentHash})`}
+                  >
+                    Duplicate content ({doc.duplicateContentCount} copies)
+                  </span>
+                ) : doc.isSameNameDifferentContent ? (
+                  <span
+                    className="doc-dup-badge is-distinct"
+                    title={`Same filename as another document, different content (SHA-256: ${doc.contentHash || 'legacy'})`}
+                  >
+                    Distinct content
+                  </span>
+                ) : null}
                 {isFailed && doc.errorMessage ? (
                   <span className="doc-error-sub" title={doc.errorMessage}>
                     {doc.errorMessage}

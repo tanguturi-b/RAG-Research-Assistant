@@ -5,6 +5,7 @@ from threading import RLock
 
 
 from backend.bm25_search import BM25Search
+from backend.config import DEFAULT_CANDIDATE_K, RERANKER_BATCH_SIZE
 from backend.hybrid_search import HybridSearch
 
 
@@ -68,7 +69,7 @@ class RetrievalService:
             raise ValueError("top_k must be greater than zero.")
 
         if candidate_k is None:
-            candidate_k = max(top_k * 3, 20)
+            candidate_k = max(top_k * 3, DEFAULT_CANDIDATE_K)
 
         if candidate_k <= 0:
             raise ValueError("candidate_k must be greater than zero.")
@@ -85,7 +86,7 @@ class RetrievalService:
         query,
         top_k=5,
         candidate_k=None,
-        reranker_batch_size=8,
+        reranker_batch_size=RERANKER_BATCH_SIZE,
     ):
         """Fuse candidates, rerank the full pool, and return the top reranked results."""
 
@@ -98,7 +99,7 @@ class RetrievalService:
         if top_k <= 0:
             raise ValueError("top_k must be greater than zero.")
         if candidate_k is None:
-            candidate_k = max(top_k * 3, 20)
+            candidate_k = max(top_k * 3, DEFAULT_CANDIDATE_K)
         if isinstance(candidate_k, bool) or not isinstance(candidate_k, int):
             raise TypeError("candidate_k must be an integer.")
         if candidate_k <= 0:

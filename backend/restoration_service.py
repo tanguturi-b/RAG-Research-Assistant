@@ -100,14 +100,21 @@ class RestorationService:
                 )
 
         reranker = getattr(self.retrieval_service, "reranker", None)
-        self.vector_store.chunks = []
-        self.vector_store.embeddings = np.empty(
-            (0, self.vector_store.dimension),
-            dtype=np.float32,
-        )
-
+        all_chunks = []
+        embedding_parts = []
         for chunks, embeddings in valid_sets:
-            self.vector_store.add_chunks(chunks, embeddings)
+            all_chunks.extend(chunks)
+            embedding_parts.append(np.asarray(embeddings, dtype=np.float32))
+
+        self.vector_store.chunks = all_chunks
+        if embedding_parts:
+            # Single concatenate avoids repeated vstack reallocations.
+            self.vector_store.embeddings = np.concatenate(embedding_parts, axis=0)
+        else:
+            self.vector_store.embeddings = np.empty(
+                (0, self.vector_store.dimension),
+                dtype=np.float32,
+            )
 
         self.retrieval_service.reranker = reranker
         self.retrieval_service.refresh()

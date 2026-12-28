@@ -23,7 +23,7 @@ export async function fetchRetrievalLabStatus({ signal } = {}) {
 }
 
 export async function compareRetrieval(
-  { query, corpus = 'live', topK = 5, candidateK = 20, rerankerBatchSize = 8 },
+  { query, corpus = 'live', topK = 5, candidateK = 20, rerankerBatchSize = 1 },
   { signal } = {},
 ) {
   const data = await requestJson('/retrieval-lab/compare', {

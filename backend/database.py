@@ -39,8 +39,20 @@ def initialize_database(db_path=DATABASE_PATH):
                 total_chunks INTEGER DEFAULT 0,
                 status TEXT NOT NULL,
                 uploaded_at TEXT NOT NULL,
-                error_message TEXT
+                error_message TEXT,
+                content_hash TEXT
             )
+        """)
+        # Safe, additive migration for existing databases created before content_hash.
+        existing_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "content_hash" not in existing_columns:
+            connection.execute("ALTER TABLE documents ADD COLUMN content_hash TEXT")
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_documents_content_hash
+            ON documents(content_hash)
         """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS chunks (

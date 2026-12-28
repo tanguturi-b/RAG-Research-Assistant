@@ -124,6 +124,7 @@ button:disabled {
 }
 
 .workspace-shell.is-lab-view,
+.workspace-shell.is-compare-view,
 .workspace-shell.is-home-view,
 .workspace-shell.is-settings-view,
 .workspace-shell.is-assistant-view {
@@ -132,6 +133,8 @@ button:disabled {
 
 .workspace-shell.is-lab-view .kb-panel,
 .workspace-shell.is-lab-view .assistant-panel,
+.workspace-shell.is-compare-view .kb-panel,
+.workspace-shell.is-compare-view .assistant-panel,
 .workspace-shell.is-home-view .kb-panel,
 .workspace-shell.is-home-view .assistant-panel,
 .workspace-shell.is-settings-view .kb-panel,
@@ -277,7 +280,8 @@ button:disabled {
     display: none !important;
   }
 
-  .lab-panel {
+  .lab-panel,
+  .pc-panel {
     flex: 1 1 0%;
     height: auto;
     min-height: 0;

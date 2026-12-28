@@ -60,13 +60,20 @@ def isolated_env(monkeypatch, tmp_path):
     def init_db():
         return real_initialize_database(db_path)
 
-    def register_doc(document_id, filename, stored_filename, status="processing"):
+    def register_doc(
+        document_id,
+        filename,
+        stored_filename,
+        status="processing",
+        content_hash=None,
+    ):
         return real_register_document(
             document_id,
             filename,
             stored_filename,
             status=status,
             db_path=db_path,
+            content_hash=content_hash,
         )
 
     def get_doc(document_id):
@@ -134,6 +141,7 @@ def isolated_env(monkeypatch, tmp_path):
         embedding_root=embedding_root,
     )
 
+    monkeypatch.setattr(main_module, "DATABASE_PATH", db_path)
     monkeypatch.setattr(main_module, "UPLOAD_ROOT", upload_root)
     monkeypatch.setattr(main_module, "initialize_database", init_db)
     monkeypatch.setattr(main_module, "register_document", register_doc)
@@ -162,9 +170,10 @@ def isolated_env(monkeypatch, tmp_path):
 
 
 def _upload_pdf(client: TestClient, filename: str) -> str:
+    payload = f"%PDF-1.4 test {filename}".encode("utf-8")
     response = client.post(
         "/upload-pdf",
-        files={"file": (filename, b"%PDF-1.4 test", "application/pdf")},
+        files={"file": (filename, payload, "application/pdf")},
     )
     assert response.status_code == 200, response.text
     return response.json()["document_id"]

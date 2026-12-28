@@ -56,9 +56,10 @@ def test_model_loading_and_input_output_validation(monkeypatch, tokenizer):
     session = MockSession([[1.0]])
     created = {}
 
-    def fake_inference_session(path, providers):
+    def fake_inference_session(path, providers, sess_options=None):
         created["path"] = path
         created["providers"] = providers
+        created["sess_options"] = sess_options
         return session
 
     monkeypatch.setattr(
@@ -70,6 +71,11 @@ def test_model_loading_and_input_output_validation(monkeypatch, tokenizer):
 
     assert Path(created["path"]).parts[-2:] == ("onnx", "model.onnx")
     assert created["providers"] == ["CPUExecutionProvider"]
+    assert created["sess_options"] is not None
+    assert created["sess_options"].intra_op_num_threads == 1
+    assert created["sess_options"].inter_op_num_threads == 1
+    assert created["sess_options"].enable_cpu_mem_arena is False
+    assert created["sess_options"].enable_mem_pattern is False
     assert reranker.session is session
 
 
@@ -129,7 +135,7 @@ def test_single_candidate(tokenizer):
 
 
 def test_multiple_candidates_sort_by_score(tokenizer):
-    session = MockSession([[0.25, 3.0, -1.0]])
+    session = MockSession([[0.25], [3.0], [-1.0]])
     reranker = Reranker(session=session, tokenizer=tokenizer)
 
     result = reranker.rerank(
@@ -156,7 +162,7 @@ def test_batch_processing(tokenizer):
 
 
 def test_top_k_behaviour(tokenizer):
-    session = MockSession([[1.0, 4.0, 2.0]])
+    session = MockSession([[1.0], [4.0], [2.0]])
     reranker = Reranker(session=session, tokenizer=tokenizer)
 
     result = reranker.rerank(
@@ -201,7 +207,7 @@ def test_invalid_arguments(query, top_k, batch_size, error, tokenizer):
 
 
 def test_stable_ties(tokenizer):
-    session = MockSession([[1.0, 1.0, 1.0]])
+    session = MockSession([[1.0], [1.0], [1.0]])
     reranker = Reranker(session=session, tokenizer=tokenizer)
 
     result = reranker.rerank(
