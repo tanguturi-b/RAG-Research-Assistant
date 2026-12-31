@@ -1,5 +1,9 @@
 # Downloaded machine learning models
 models/
+*.onnx
+*.safetensors
+*.pt
+*.pth
 
 # Python virtual environments
 venv/
@@ -29,10 +33,17 @@ uploaded.pdf
 data/
 *.db
 *.db-*
+*.sqlite
+*.sqlite3
+*.npy
+*.npz
+*.faiss
 *.bak
 *.tmp
 *.log
 backups/
+*.pem
+*.key
 
 # Editor and OS files
 .vscode/

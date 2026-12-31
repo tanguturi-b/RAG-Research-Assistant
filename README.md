@@ -102,6 +102,29 @@ Run the complete backend suite from the repository root:
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
+## Frontend Setup
+
+From the repository root:
+
+1. Navigate to the frontend directory:
+   ```powershell
+   cd frontend
+   ```
+2. Install dependencies:
+   ```powershell
+   npm install
+   ```
+3. Start the development server:
+   ```powershell
+   npm run dev
+   ```
+4. Build for production:
+   ```powershell
+   npm run build
+   ```
+
+The Vite development server runs on port `5173`, and requests to `/api` are proxied to `http://127.0.0.1:8000` (configured in `frontend/vite.config.js`).
+
 ## Known limitations
 
 - Scanned/image-only PDFs are not OCR'd; text extraction depends on PDF text layers.
