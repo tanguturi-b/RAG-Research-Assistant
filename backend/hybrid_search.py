@@ -27,18 +27,30 @@ class HybridSearch:
             chunk.get("text", "")
         )
 
-    def get_fused_candidates(self, query, candidate_k):
+    def get_fused_candidates(self, query, candidate_k, allowed_document_ids=None):
         """Retrieve and fuse the full candidate pool."""
 
-        semantic_results = self.semantic_retriever.search(
-            query,
-            top_k=candidate_k
-        )
+        if allowed_document_ids is not None:
+            semantic_results = self.semantic_retriever.search(
+                query,
+                top_k=candidate_k,
+                allowed_document_ids=allowed_document_ids,
+            )
+            keyword_results = self.keyword_retriever.search(
+                query,
+                top_k=candidate_k,
+                allowed_document_ids=allowed_document_ids,
+            )
+        else:
+            semantic_results = self.semantic_retriever.search(
+                query,
+                top_k=candidate_k
+            )
 
-        keyword_results = self.keyword_retriever.search(
-            query,
-            top_k=candidate_k
-        )
+            keyword_results = self.keyword_retriever.search(
+                query,
+                top_k=candidate_k
+            )
 
         fused = {}
 
@@ -84,7 +96,7 @@ class HybridSearch:
             reverse=True
         )
 
-    def search(self, query, top_k=5, candidate_k=None):
+    def search(self, query, top_k=5, candidate_k=None, allowed_document_ids=None):
         """Retrieve from both engines and fuse their rankings."""
 
         if top_k <= 0:
@@ -96,5 +108,9 @@ class HybridSearch:
         if candidate_k <= 0:
             raise ValueError("candidate_k must be greater than zero.")
 
-        ranked_results = self.get_fused_candidates(query, candidate_k)
+        ranked_results = self.get_fused_candidates(
+            query,
+            candidate_k,
+            allowed_document_ids=allowed_document_ids,
+        )
         return ranked_results[:top_k]

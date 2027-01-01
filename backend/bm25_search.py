@@ -7,7 +7,9 @@ from collections import Counter
 STOP_WORDS = {
     "what", "are", "is", "the", "in", "of",
     "a", "an", "and", "to", "for", "on",
-    "how", "does", "do", "covered"
+    "how", "does", "do", "covered",
+    "my", "doubt", "explain", "about", "please",
+    "can", "you", "tell", "me", "give",
 }
 
 def tokenize(text):
@@ -69,7 +71,7 @@ class BM25Search:
                 ) / (frequency + 0.5)
             )
 
-    def search(self, query, top_k=5):
+    def search(self, query, top_k=5, allowed_document_ids=None):
         """Return chunks ranked by BM25 relevance."""
 
         if top_k <= 0:
@@ -80,9 +82,12 @@ class BM25Search:
         if not query_terms or not self.chunks:
             return []
 
+        allowed = set(allowed_document_ids) if allowed_document_ids is not None else None
         scores = []
 
         for index, tokens in enumerate(self.tokenized_chunks):
+            if allowed is not None and self.chunks[index].get("document_id") not in allowed:
+                continue
 
             term_counts = Counter(tokens)
             document_length = self.document_lengths[index]

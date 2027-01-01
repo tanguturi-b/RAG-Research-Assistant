@@ -29,7 +29,7 @@ class VectorStore:
                 self.embeddings = np.vstack((self.embeddings, embeddings))
             self.chunks.extend(chunks)
 
-    def search(self, query_embedding, top_k=5):
+    def search(self, query_embedding, top_k=5, allowed_document_ids=None):
         with self.lock:
             if top_k <= 0:
                 raise ValueError("top_k must be greater than zero.")
@@ -43,6 +43,30 @@ class VectorStore:
 
             if query_embedding.shape[0] != self.dimension:
                 raise ValueError("Query embedding dimension is incorrect.")
+
+            if allowed_document_ids is not None:
+                allowed = set(allowed_document_ids)
+                candidate_indices = np.array(
+                    [
+                        idx
+                        for idx, chunk in enumerate(self.chunks)
+                        if chunk.get("document_id") in allowed
+                    ],
+                    dtype=np.int64,
+                )
+                if candidate_indices.size == 0:
+                    return []
+                scores = self.embeddings[candidate_indices] @ query_embedding
+                ranked_local = np.lexsort((candidate_indices, -scores))[
+                    : min(top_k, candidate_indices.size)
+                ]
+                return [
+                    {
+                        "score": float(scores[int(local_idx)]),
+                        "chunk": self.chunks[int(candidate_indices[int(local_idx)])],
+                    }
+                    for local_idx in ranked_local
+                ]
 
             scores = self.embeddings @ query_embedding
             indices = np.arange(len(self.chunks))
